@@ -17,12 +17,53 @@
     - `status`: "ok", "virus", or "error"
     - `pid`: Process ID (if successful)
     - `message`: Error message (if failed)
+    - `detectionStage`: `write` (detected before any launch attempt), `launch`
+      (AV evidence after a failed/unconfirmed launch attempt), or null
+    - `executionStarted`: true when process creation is confirmed, false when
+      it is known not to have started, null when unknown (e.g. Explorer PID lookup failed)
+    - `detectionEvidence`: `windows_error` or `defender_file_alert`, or null
+    - `nativeErrorCode`: Windows AV error 225/226 when available
   - Response examples:
     ```json
     {"status": "ok", "pid": 1234}
-    {"status": "virus", "pid": null}
+    {"status": "virus", "detectionStage": "write", "executionStarted": false, "detectionEvidence": "windows_error", "nativeErrorCode": 225}
+    {"status": "virus", "detectionStage": "launch", "executionStarted": null, "detectionEvidence": "defender_file_alert"}
     {"status": "error", "message": "Failed to execute malware: ..."}
     ```
+
+  File-based modes observe the dropped/extracted target for up to three seconds
+  before launch, and for up to three additional seconds after an unconfirmed
+  launch. A fresh Defender alert must contain an exact `file:_` or
+  `containerfile:_` resource path matching the target or submitted archive;
+  unrelated alerts and filename-titled Explorer dialogs
+  are not proof of AV detection. Missing/changed files without AV evidence are
+  errors, not `virus`. Other EDR plugins still support explicit native AV errors,
+  but need a vendor-specific file-resource matcher for delayed alert correlation.
+  `clickfix` has no on-disk target and skips this observation.
+
+  The existing `status` values are unchanged for compatibility. Consumers must
+  use `detectionStage` to distinguish write detection from launch-time detection.
+
+#### Detection validation
+
+The isolated `DetonatorAgent.Tests/Detection/Detection.Tests.csproj` suite runs
+on Linux and Windows without loading AutoIt/UIA or executing submitted samples.
+It compiles the actual controller, writer, observer, native-code classifier, and
+direct execution service, using fake execution/EDR services for controller tests.
+
+Windows/VM checks still required after deployment:
+
+- Submit an approved AV test file (for example EICAR in the isolated lab) with
+  `exec` and `autoit`: expect `virus`, `detectionStage=write`,
+  `executionStarted=false`, and Detonator verdict `file_detected`.
+- Test a benign executable: expect `ok`, not a detection from an unrelated
+  Defender alert. Ordinary permissions/missing-file/Explorer errors without
+  matching AV evidence must remain `error`.
+- Test a confirmed native launch block: expect `detectionStage=launch`, native
+  code 225 or 226, and Detonator verdict `detected`, not `file_detected`.
+- Test a delayed quarantine and an AV-blocked ZIP extraction. Check that the
+  response identifies `defender_file_alert` or `windows_error` evidence and
+  does not attempt execution after confirmed pre-launch detection.
 
 - **POST /api/execute/kill** - Kill the last executed process
   - Response:

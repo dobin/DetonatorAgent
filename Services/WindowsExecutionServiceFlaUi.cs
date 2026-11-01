@@ -162,7 +162,7 @@ public sealed class WindowsExecutionServiceFlaUi : IExecutionService
             {
                 if (await HasExecutionBlockDialogAsync(desktop, fileName))
                 {
-                    return (false, 0, "virus");
+                    return (false, 0, "Explorer displayed an error dialog; execution could not be confirmed");
                 }
 
                 return (false, 0, "Explorer opened the file, but its process could not be identified");
@@ -180,11 +180,10 @@ public sealed class WindowsExecutionServiceFlaUi : IExecutionService
         catch (Exception ex)
         {
             _logger.LogError(ex, "FlaUI failed to execute {FilePath}", filePath);
-            if (ex.Message.Contains("virus", StringComparison.OrdinalIgnoreCase) ||
-                ex.Message.Contains("blocked", StringComparison.OrdinalIgnoreCase) ||
-                ex.Message.Contains("access denied", StringComparison.OrdinalIgnoreCase))
+            var code = AntivirusDetection.GetNativeErrorCode(ex);
+            if (code.HasValue)
             {
-                return (false, 0, "virus");
+                return (false, 0, AntivirusDetection.LaunchError(code.Value));
             }
 
             return (false, 0, ex.Message);

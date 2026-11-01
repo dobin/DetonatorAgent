@@ -87,7 +87,7 @@ public class ExecuteController : ControllerBase {
             // Determine target path. Default is OS-specific
             // Typically C:\Users\Public\Downloads\ on Windows, /tmp/ on Linux
             var targetPath = string.IsNullOrWhiteSpace(drop_path) ? DefaultDropPath() : drop_path;
-            var filePath = Path.Combine(targetPath, file.FileName);
+            var filePath = Path.GetFullPath(Path.Combine(targetPath, file.FileName));
 
             // Get file content
             byte[] fileContent;
@@ -104,36 +104,69 @@ public class ExecuteController : ControllerBase {
 
             // Write the file
             _logger.LogInformation("Exec: Writing file: {FilePath}", filePath);
+            var writeStartedAtUtc = DateTime.UtcNow;
             var writeResult = executionService.WriteFile(filePath, fileContent, xorKeyByte);
+            var observer = new FileDetectionObserver(_edrService, _logger);
+            // Clickfix has no on-disk target. ZIP execution supplies the extracted
+            // target, not the archive that the service intentionally deletes.
+            writeResult = await observer.ObserveAsync(writeResult, writeStartedAtUtc, HttpContext.RequestAborted);
             if (writeResult.Status == FileWriteStatus.Detected) {
-                _logger.LogInformation("Exec: File was likely quarantined by antivirus: {FilePath}", filePath);
+                _logger.LogInformation("Exec: File detected before launch: {FilePath}, evidence: {Evidence}", filePath, writeResult.DetectionEvidence);
                 return Ok(new ExecuteFileResponse {
                     Status = "virus",
-                    Message = writeResult.Message ?? "File write was blocked or quarantined by antivirus"
+                    Message = writeResult.Message ?? "File detected by antivirus before launch",
+                    DetectionStage = "write",
+                    ExecutionStarted = false,
+                    DetectionEvidence = writeResult.DetectionEvidence,
+                    NativeErrorCode = writeResult.NativeErrorCode
                 });
             }
             if (!writeResult.IsWritten) {
                 _logger.LogError("Exec: Failed to write file to {FilePath}: {Message}", filePath, writeResult.Message);
                 return StatusCode(500, new ExecuteFileResponse {
                     Status = "error",
-                    Message = writeResult.Message ?? "Failed to write file"
+                    Message = writeResult.Message ?? "Failed to write file",
+                    ExecutionStarted = false
                 });
             }
 
             // Start the malware
             var (success, pid, errorMessage) = await executionService.StartProcessAsync(executable_args);
             if (!success) {
-                if (errorMessage == "virus") {
+                var nativeCode = AntivirusDetection.ParseLaunchError(errorMessage);
+                if (nativeCode.HasValue) {
                     _logger.LogInformation("Exec: Malware execution blocked by antivirus");
                     return Ok(new ExecuteFileResponse {
                         Status = "virus",
-                        Message = "Malware execution blocked by antivirus"
+                        Message = "File launch blocked by antivirus",
+                        DetectionStage = "launch",
+                        ExecutionStarted = executionService.ExecutionTypeName == "exec" ? false : null,
+                        DetectionEvidence = "windows_error",
+                        NativeErrorCode = nativeCode
+                    });
+                }
+
+                // Quarantine may race with Process.Start/Explorer, and the alert
+                // can arrive after the launch failure. Do not infer AV from a
+                // missing file, an Explorer dialog, or exception-message words.
+                var launchResult = await observer.ObserveAsync(writeResult with {
+                    Status = FileWriteStatus.Failed, Message = errorMessage
+                }, writeStartedAtUtc, HttpContext.RequestAborted);
+                if (launchResult.Status == FileWriteStatus.Detected) {
+                    return Ok(new ExecuteFileResponse {
+                        Status = "virus",
+                        Message = "Launch failed or was unconfirmed; a matching AV file alert was received",
+                        DetectionStage = "launch",
+                        ExecutionStarted = executionService.ExecutionTypeName == "exec" ? false : null,
+                        DetectionEvidence = launchResult.DetectionEvidence,
+                        NativeErrorCode = launchResult.NativeErrorCode
                     });
                 }
 
                 return StatusCode(500, new ExecuteFileResponse {
                     Status = "error",
-                    Message = $"Failed to execute malware: {errorMessage}"
+                    Message = $"Failed to execute malware: {errorMessage}",
+                    ExecutionStarted = executionService.ExecutionTypeName == "exec" ? false : null
                 });
             } else {
                 _logger.LogInformation("Exec: Malware executed successfully with PID: {Pid}", pid);
@@ -143,12 +176,14 @@ public class ExecuteController : ControllerBase {
                     return Ok(new ExecuteFileResponse {
                         Status = "ok",
                         Pid = 0,
-                        Message = errorMessage
+                        Message = errorMessage,
+                        ExecutionStarted = null
                     });
                 } else {
                     return Ok(new ExecuteFileResponse {
                         Status = "ok",
-                        Pid = pid
+                        Pid = pid,
+                        ExecutionStarted = true
                     });
                 }
             }

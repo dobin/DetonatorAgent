@@ -10,6 +10,11 @@ public enum FileWriteStatus {
 
 public sealed record FileWriteResult(FileWriteStatus Status, string? Message = null) {
     public bool IsWritten => Status == FileWriteStatus.Written;
+    public string? FilePath { get; init; }
+    public long? ExpectedLength { get; init; }
+    public int? NativeErrorCode { get; init; }
+    public string? DetectionEvidence { get; init; }
+    public IReadOnlyList<string> DetectionPaths { get; init; } = Array.Empty<string>();
 }
 
 public interface ILockService {

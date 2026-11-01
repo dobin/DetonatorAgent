@@ -16,6 +16,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The portable detection suite is a separate project, not part of the
+         Windows-only Rustinel suite (including its generated obj sources). -->
+    <Compile Remove="Detection\**\*.cs" />
     <ProjectReference Include="..\DetonatorAgent.csproj" />
   </ItemGroup>
 </Project>

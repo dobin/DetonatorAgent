@@ -52,7 +52,7 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
             }
             _logger.LogInformation("Successfully wrote malware to: {FilePath}", filePath);
             droppedFilePath = filePath;
-            return new FileWriteResult(FileWriteStatus.Written);
+            return writeResult;
         }
         catch (Exception ex) {
             _logger.LogError(ex, "Failed to write malware to: {FilePath}", filePath);
@@ -89,8 +89,8 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
 
             if (pid == 0) {
                 if (await _HasExecutionBlockDialogAsync()) {
-                    _logger.LogWarning("Explorer execution was blocked by antivirus: {FilePath}", droppedFilePath);
-                    return (false, 0, "virus");
+                    _logger.LogWarning("Explorer reported a launch error for {FilePath}; AV correlation is required", droppedFilePath);
+                    return (false, 0, "Explorer displayed an error dialog; execution could not be confirmed");
                 }
 
                 _logger.LogWarning("Could not confirm that Explorer started {FilePath}", droppedFilePath);
@@ -120,11 +120,9 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
         catch (Exception ex) {
             _logger.LogError(ex, "Error executing malware using AutoIt Explorer: {FilePath}", droppedFilePath);
             
-            // Check if error message suggests antivirus block
-            if (ex.Message.Contains("virus", StringComparison.OrdinalIgnoreCase) ||
-                ex.Message.Contains("blocked", StringComparison.OrdinalIgnoreCase) ||
-                ex.Message.Contains("access denied", StringComparison.OrdinalIgnoreCase)) {
-                return (false, 0, "virus");
+            var code = AntivirusDetection.GetNativeErrorCode(ex);
+            if (code.HasValue) {
+                return (false, 0, AntivirusDetection.LaunchError(code.Value));
             }
             
             return (false, 0, ex.Message);
@@ -138,9 +136,8 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
     private int WAIT_EXPLORER_OPEN_CONTAINER = 1000;
 
     private async Task<bool> _HasExecutionBlockDialogAsync() {
-        // Explorer's Defender block dialog uses the dropped file path as its
-        // title. Its message body is not consistently exposed to AutoIt or
-        // native window-text APIs, so use this stable, observable identifier.
+        // A filename-titled dialog is only a launch error, not proof of AV.
+        // The controller independently correlates EDR evidence for the target.
         await Task.Delay(WAIT_SHORT);
 
         var dialogHandle = AutoItX.WinGetHandle("[CLASS:#32770]");

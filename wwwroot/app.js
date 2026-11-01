@@ -336,7 +336,11 @@
                 setStatus("Runtime finished, killing process…");
                 await killProcess();
             } else if (status === "virus") {
-                setStatus("Detected on write — polling EDR alerts for 3 s…");
+                const stage = execResult.data?.detectionStage;
+                const description = stage === "write" ? "Detected before launch"
+                    : stage === "launch" ? "AV detection during failed/unconfirmed launch"
+                    : "AV detection (stage unknown)";
+                setStatus(`${description} — polling EDR alerts for 3 s…`);
                 await pollEdrAlerts(3, 1000);
             } else {
                 setStatus("Execution error.");

@@ -14,6 +14,10 @@ public class ExecuteFileResponse {
     public string Status { get; set; } = string.Empty;
     public int? Pid { get; set; }
     public string? Message { get; set; }
+    public string? DetectionStage { get; set; }
+    public bool? ExecutionStarted { get; set; }
+    public string? DetectionEvidence { get; set; }
+    public int? NativeErrorCode { get; set; }
 }
 
 public class KillResponse {

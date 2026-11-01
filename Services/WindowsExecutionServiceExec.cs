@@ -68,6 +68,11 @@ public class WindowsExecutionServiceExec : IExecutionService {
                             
                             if (firstEntry != null) {
                                 _executableFilePath = Path.Combine(extractPath, firstEntry.FullName);
+                                writeResult = writeResult with {
+                                    FilePath = _executableFilePath,
+                                    ExpectedLength = firstEntry.Length,
+                                    DetectionPaths = writeResult.DetectionPaths.Concat(new[] { _executableFilePath }).ToArray()
+                                };
                                 _logger.LogInformation("First file in zip (alphabetically): {FilePath}", _executableFilePath);
                             }
                             
@@ -92,11 +97,17 @@ public class WindowsExecutionServiceExec : IExecutionService {
                 }
                 catch (Exception zipEx) {
                     _logger.LogError(zipEx, "Failed to extract zip file: {FilePath}", filePath);
-                    // Don't fail the malware writing operation due to zip extraction failure
+                    var code = AntivirusDetection.GetNativeErrorCode(zipEx);
+                    return writeResult with {
+                        Status = code.HasValue ? FileWriteStatus.Detected : FileWriteStatus.Failed,
+                        Message = zipEx.Message,
+                        NativeErrorCode = code,
+                        DetectionEvidence = code.HasValue ? "windows_error" : null
+                    };
                 }
             }
 
-            return new FileWriteResult(FileWriteStatus.Written);
+            return writeResult;
         }
         catch (Exception ex) {
             _logger.LogError(ex, "Failed to write malware to: {FilePath}", filePath);
@@ -213,15 +224,11 @@ public class WindowsExecutionServiceExec : IExecutionService {
             await Task.CompletedTask;
             return (true, pid, null);
         }
-        catch (Win32Exception ex) when (ex.NativeErrorCode == 225) // ERROR_OPERATION_ABORTED - virus detected
+        // ERROR_VIRUS_INFECTED / ERROR_VIRUS_DELETED. 1234 is a network error.
+        catch (Win32Exception ex) when (AntivirusDetection.GetNativeErrorCode(ex).HasValue)
         {
             _logger.LogWarning("Malware execution blocked by antivirus: {FilePath} - Error code: {ErrorCode}", _executableFilePath, ex.NativeErrorCode);
-            return (false, 0, "virus");
-        }
-        catch (Win32Exception ex) when (ex.NativeErrorCode == 1234) // ERROR_VIRUS_INFECTED equivalent
-        {
-            _logger.LogWarning("Malware execution blocked by antivirus: {FilePath} - Error code: {ErrorCode}", _executableFilePath, ex.NativeErrorCode);
-            return (false, 0, "virus");
+            return (false, 0, AntivirusDetection.LaunchError(ex.NativeErrorCode));
         }
         catch (Exception ex) {
             _logger.LogError(ex, "Error executing malware: {FilePath}", _executableFilePath);

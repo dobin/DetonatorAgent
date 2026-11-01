@@ -24,23 +24,23 @@ public static class FileWriter {
                 }
             }
 
-            // Real-time protection can quarantine the file while it is being
-            // written or immediately after the write handle is closed.
-            if (!File.Exists(filePath)) {
-                return new FileWriteResult(FileWriteStatus.Detected, "The file was removed while it was being written.");
-            }
-
-            var fileInfo = new FileInfo(filePath);
-            if (fileInfo.Length != content.Length) {
-                return new FileWriteResult(FileWriteStatus.Detected, "The file was modified while it was being written.");
-            }
-
-            return new FileWriteResult(FileWriteStatus.Written);
+            // The controller observes this target before launch. Disappearance
+            // or modification alone is not proof that antivirus was responsible.
+            return new FileWriteResult(FileWriteStatus.Written) {
+                FilePath = filePath,
+                ExpectedLength = content.Length,
+                DetectionPaths = new[] { filePath }
+            };
         }
-        catch (IOException ex) {
-            // An I/O failure does not necessarily mean that antivirus detected
-            // the file; it could also be a permission, storage, or sharing issue.
-            return new FileWriteResult(FileWriteStatus.Failed, ex.Message);
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            var code = AntivirusDetection.GetNativeErrorCode(ex);
+            return new FileWriteResult(code.HasValue ? FileWriteStatus.Detected : FileWriteStatus.Failed, ex.Message) {
+                FilePath = filePath,
+                ExpectedLength = content.Length,
+                NativeErrorCode = code,
+                DetectionEvidence = code.HasValue ? "windows_error" : null,
+                DetectionPaths = new[] { filePath }
+            };
         }
     }
 }

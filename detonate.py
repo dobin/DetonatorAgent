@@ -154,7 +154,13 @@ def main():
             
         match status:
             case "virus":
-                print(Fore.YELLOW + "File detected as malicious on write (not executed)")
+                stage = response_obj.get("detectionStage")
+                if stage == "write" and response_obj.get("executionStarted") is False:
+                    print(Fore.YELLOW + "File detected as malicious before launch (not executed)")
+                elif stage == "launch":
+                    print(Fore.YELLOW + "AV detection during failed/unconfirmed launch")
+                else:
+                    print(Fore.YELLOW + "File detected as malicious (write/launch stage unknown)")
             case "ok":
                 print(Fore.GREEN + "File executed successfully")
             case "error":

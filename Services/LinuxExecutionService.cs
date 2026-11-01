@@ -47,7 +47,7 @@ public class LinuxExecutionService : IExecutionService {
             }
 
             _logger.LogInformation("Successfully wrote malware to: {FilePath}", _executableFilePath);
-            return new FileWriteResult(FileWriteStatus.Written);
+            return writeResult;
         }
         catch (Exception ex) {
             _logger.LogError(ex, "Failed to write malware to: {FilePath}", filePath);

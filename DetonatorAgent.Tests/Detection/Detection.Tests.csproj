@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2">
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <Using Include="Microsoft.AspNetCore.Http" />
+    <Using Include="Microsoft.Extensions.Logging" />
+    <!-- Compile the actual protocol/decision code without booting the agent or
+         loading Windows AutoIt, UIA, Event Log, or existing Rustinel tests. -->
+    <Compile Include="../../Models/ApiModels.cs" Link="Agent/ApiModels.cs" />
+    <Compile Include="../../Services/IServices.cs" Link="Agent/IServices.cs" />
+    <Compile Include="../../Services/AntivirusDetection.cs" Link="Agent/AntivirusDetection.cs" />
+    <Compile Include="../../Services/FileWriter.cs" Link="Agent/FileWriter.cs" />
+    <Compile Include="../../Services/FileDetectionObserver.cs" Link="Agent/FileDetectionObserver.cs" />
+    <Compile Include="../../Services/ExecutionTrackingService.cs" Link="Agent/ExecutionTrackingService.cs" />
+    <Compile Include="../../Services/WindowsExecutionServiceExec.cs" Link="Agent/WindowsExecutionServiceExec.cs" />
+    <Compile Include="../../Services/LinuxExecutionService.cs" Link="Agent/LinuxExecutionService.cs" />
+    <Compile Include="../../Controllers/ExecuteController.cs" Link="Agent/ExecuteController.cs" />
+  </ItemGroup>
+</Project>
