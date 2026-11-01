@@ -17,13 +17,15 @@ namespace DetonatorAgent.EdrPlugins;
 [EdrPlugin("fibratus", EdrPlatform.Windows)]
 public class FibratusEdrPlugin : IEdrService {
     private readonly ILogger<FibratusEdrPlugin> _logger;
+    private readonly Func<string>? _readEvents;
 
     private DateTime _startTime = default;
     private DateTime _stopTime = default;
 
 
-    public FibratusEdrPlugin(ILogger<FibratusEdrPlugin> logger) {
+    public FibratusEdrPlugin(ILogger<FibratusEdrPlugin> logger, Func<string>? readEvents = null) {
         _logger = logger;
+        _readEvents = readEvents;
     }
 
 
@@ -37,6 +39,8 @@ public class FibratusEdrPlugin : IEdrService {
 
 
     public bool StopCollection() {
+        if (_startTime == default) return false;
+        if (_stopTime != default) return true;
         _stopTime = DateTime.UtcNow;  // Use UTC to match Event Log SystemTime
         _logger.LogInformation("Defender Plugin: Stopping Windows Defender EDR log collection at {StopTime}",
             _stopTime.ToString("yyyy-MM-ddTHH:mm:ss.fff"));
@@ -53,13 +57,14 @@ public class FibratusEdrPlugin : IEdrService {
         }
 
         var rawLogs = GetFibratusEventsSince();
+        if (rawLogs == null) return new EdrAlertsResponse { Success = false };
         var edrAlertsResponse = ParseFibratusEvents(rawLogs);
         return edrAlertsResponse;
     }
 
 
     [SupportedOSPlatform("windows")]
-    private string GetFibratusEventsSince() {
+    private string? GetFibratusEventsSince() {
         // Fibratus logs are in Windows Logs/Application with source Fibratus
 
         // Convert to the format expected by Event Log queries (ISO 8601 format with Z suffix)
@@ -75,6 +80,7 @@ public class FibratusEdrPlugin : IEdrService {
         }
 
         try {
+            if (_readEvents != null) return _readEvents();
             // XPath query for filtering events by time range and source
             string query = $"*[System[Provider[@Name='Fibratus'] and TimeCreated[@SystemTime >= '{startTimeStr}' and @SystemTime <= '{endTimeStr}']]]";
 
@@ -102,6 +108,7 @@ public class FibratusEdrPlugin : IEdrService {
                         }
                         catch (Exception ex) {
                             _logger.LogWarning(ex, "Fibratus Plugin: Failed to convert event {EventId} to XML", eventRecord.Id);
+                            return null;
                         }
                     }
                 }
@@ -110,9 +117,11 @@ public class FibratusEdrPlugin : IEdrService {
             }
             catch (EventLogNotFoundException) {
                 _logger.LogWarning("Fibratus Plugin: Application log not found. This might be expected on some systems.");
+                return null;
             }
             catch (UnauthorizedAccessException) {
                 _logger.LogWarning("Fibratus Plugin: Access denied to Application log. Administrator privileges may be required.");
+                return null;
             }
 
             allEvents.AppendLine("</Events>");
@@ -120,7 +129,7 @@ public class FibratusEdrPlugin : IEdrService {
         }
         catch (Exception ex) {
             _logger.LogError(ex, "Error retrieving Fibratus events");
-            return "<Events>\n<!-- Error retrieving events: " + ex.Message + " -->\n</Events>";
+            return null;
         }
     }
 
@@ -232,6 +241,7 @@ public class FibratusEdrPlugin : IEdrService {
 
             var xmlDoc = XDocument.Parse(edrData);
             var events = xmlDoc.Descendants("Event");
+            var complete = true;
 
             foreach (var xmlEvent in events)
             {
@@ -256,6 +266,7 @@ public class FibratusEdrPlugin : IEdrService {
                 }
                 catch (JsonException ex)
                 {
+                    complete = false;
                     _logger.LogError(ex, "Fibratus Plugin: Failed to parse event data as JSON. Data: {DataText}",
                         dataText.Length > 200 ? dataText.Substring(0, 200) + "..." : dataText);
                     continue;
@@ -356,7 +367,7 @@ public class FibratusEdrPlugin : IEdrService {
             if (response.Alerts.Count > 0)
                 response.Detected = true;
 
-            response.Success = true;
+            response.Success = complete;
             _logger.LogInformation("Fibratus Plugin: Identified {AlertCount} relevant alerts", response.Alerts.Count);
         }
         catch (Exception ex)

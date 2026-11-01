@@ -31,6 +31,22 @@ public class LogsController : ControllerBase {
         }
     }
 
+    // Kept separate from process cleanup: collection can outlive the launcher
+    // and also needs finalization when AV prevented any process from starting.
+    [HttpPost("edr/stop")]
+    public ActionResult<EdrAlertsResponse> StopEdrCollection() {
+        try {
+            var stopped = _edrService.StopCollection();
+            var response = _edrService.GetEdrAlerts();
+            response.Success = response.Success && stopped;
+            return Ok(response);
+        }
+        catch (Exception ex) {
+            _logger.LogError(ex, "LogsController: Failed to finalize EDR collection");
+            return StatusCode(500, new EdrAlertsResponse { Success = false });
+        }
+    }
+
     [HttpGet("edrversion")]
     public ActionResult<EdrVersionResponse> GetEdrVersion() {
         try {

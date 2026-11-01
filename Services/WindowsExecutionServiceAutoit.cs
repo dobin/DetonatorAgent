@@ -98,11 +98,11 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
             } else {
                 _logger.LogInformation("Process started successfully using AutoIt Explorer with PID: {Pid}", pid);
 
-                // Monitor the process in the background until it stops, then stop EDR collection
+                // Monitor only for logging. EDR observation outlives this process.
                 _ = Task.Run(async () => {
                     try {
                         // Wait for the process to exit
-                        while (AutoItX.ProcessExists(pid.ToString()) == 1) {
+                        while (AutoItX.ProcessExists(pid.ToString()) != 0) {
                             await Task.Delay(1000);
                         }
                         _logger.LogInformation("Process {Pid} completed (AutoIt Explorer)", pid);
@@ -111,7 +111,6 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
                         var errorPid = (int)pid;
                         _logger.LogError(ex, "Error monitoring process {Pid} (AutoIt Explorer)", errorPid);
                     }
-                    _edrService?.StopCollection();
                 });
             }
 
@@ -347,9 +346,6 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
     }
 
     public async Task<(bool Success, string? ErrorMessage)> KillLastExecutionAsync() {
-        // If we still record, stop it now
-        _edrService?.StopCollection();
-
         // attempt to kill the process
         if (_lastProcessId != 0) {
             _logger.LogInformation("Attempting to kill process with PID using AutoIt: {Pid}", _lastProcessId);

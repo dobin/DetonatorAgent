@@ -192,8 +192,6 @@ public sealed class WindowsExecutionServiceFlaUi : IExecutionService
 
     public async Task<(bool Success, string? ErrorMessage)> KillLastExecutionAsync()
     {
-        _edrService?.StopCollection();
-
         int pid;
         nint explorerHandle;
         string droppedFilePath;
@@ -291,10 +289,6 @@ public sealed class WindowsExecutionServiceFlaUi : IExecutionService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Error monitoring FlaUI execution process {Pid}", pid);
-        }
-        finally
-        {
-            _edrService?.StopCollection();
         }
     }
 

@@ -186,6 +186,17 @@
         }
     }
 
+    async function finalizeCollection() {
+        try {
+            const result = await fetchJson("/api/logs/edr/stop", { method: "POST" });
+            if (!result.ok || result.data?.success !== true) {
+                console.warn("EDR observation was not finalized successfully", result);
+            }
+        } catch (error) {
+            console.warn("EDR finalization failed:", error);
+        }
+    }
+
     // Fetch EDR, execution and agent logs from the server and render them
     // into the results panel. Returns true if any of the three had data.
     async function loadServerLogsIntoResults() {
@@ -347,6 +358,7 @@
             }
 
             setStatus("Fetching final logs…");
+            await finalizeCollection();
             await renderFinalResults(execResult);
             setStatus("Done.");
         } catch (err) {
@@ -358,6 +370,7 @@
             resultMessage.textContent = err.message;
             resultMessage.hidden = false;
         } finally {
+            await finalizeCollection();
             await releaseLock();
             submitBtn.disabled = false;
         }

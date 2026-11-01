@@ -199,7 +199,6 @@ public class WindowsExecutionServiceExec : IExecutionService {
 
                         _logger.LogInformation("Process {Pid} completed. Stdout length: {StdoutLen}, Stderr length: {StderrLen}", 
                             pid, stdout.Length, stderr.Length);
-                        _edrService?.StopCollection();
                     }
                     catch (Exception ex) {
                         _logger.LogError(ex, "Error waiting for process {Pid}", pid);
@@ -212,7 +211,6 @@ public class WindowsExecutionServiceExec : IExecutionService {
                     try {
                         await process.WaitForExitAsync();
                         _logger.LogInformation("Process {Pid} completed.", pid);
-                        _edrService?.StopCollection();
                     }
                     catch (Exception ex) {
                         _logger.LogError(ex, "Error waiting for process {Pid}", pid);

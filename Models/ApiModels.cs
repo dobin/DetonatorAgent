@@ -72,6 +72,7 @@ public class EdrAlertsResponse
     public bool Success { get; set; }
     public List<SubmissionAlert> Alerts { get; set; } = new();
     public bool Detected { get; set; }
+    public bool MonitoringEnabled { get; set; } = true;
 }
 
 public class ExecutionLogsResponse

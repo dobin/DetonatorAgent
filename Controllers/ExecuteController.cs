@@ -100,7 +100,11 @@ public class ExecuteController : ControllerBase {
             // This should be before StartProcess() to capture all events
             // But that makes us miss some events like RTP, which seems to be starting on file write?
             // Better do it before writing the file to be sure
-            _edrService.StartCollection();
+            if (!_edrService.StartCollection()) {
+                return StatusCode(500, new ExecuteFileResponse {
+                    Status = "error", Message = "Could not start EDR collection", ExecutionStarted = false
+                });
+            }
 
             // Write the file
             _logger.LogInformation("Exec: Writing file: {FilePath}", filePath);
@@ -198,11 +202,21 @@ public class ExecuteController : ControllerBase {
     }
 
     [HttpPost("kill")]
-    public async Task<ActionResult<KillResponse>> KillLastExecution() {
+    public async Task<ActionResult<KillResponse>> KillLastExecution([FromQuery] bool stop_collection = true) {
         try {
             _logger.LogInformation("Exec: Kill request received");
 
-            _edrService.StopCollection();
+            // Legacy callers still close collection on kill. Orchestrators can
+            // opt out, observe delayed alerts, then POST /api/logs/edr/stop.
+            // Failure to stop collection must not prevent process cleanup.
+            var collectionStopped = true;
+            if (stop_collection) {
+                try { collectionStopped = _edrService.StopCollection(); }
+                catch (Exception ex) {
+                    _logger.LogError(ex, "Could not stop EDR collection during legacy kill");
+                    collectionStopped = false;
+                }
+            }
 
             // Get the last used execution service
             var executionService = _executionTracking.GetLastExecutionService();
@@ -216,10 +230,10 @@ public class ExecuteController : ControllerBase {
 
             var (success, errorMessage) = await executionService.KillLastExecutionAsync();
 
-            if (!success) {
+            if (!success || !collectionStopped) {
                 return StatusCode(500, new KillResponse {
                     Status = "error",
-                    Message = errorMessage ?? "Failed to kill last execution"
+                    Message = !collectionStopped ? "Process cleanup attempted, but EDR collection could not be stopped" : errorMessage ?? "Failed to kill last execution"
                 });
             }
 

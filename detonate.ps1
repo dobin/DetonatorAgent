@@ -115,7 +115,7 @@ Write-Host ""
 
 # Acquire Lock
 #Write-Host "Acquiring lock..." -ForegroundColor Cyan
-$lockResponse = curl.exe -s -X POST "$Server/api/lock/acquire"
+$lockResponse = curl.exe --fail -s -X POST "$Server/api/lock/acquire"
 $lockStatus = $LASTEXITCODE
 if ($lockStatus -ne 0) {
     Write-Host "Error: Cant reach $Server" -ForegroundColor Red
@@ -232,6 +232,18 @@ try {
 
 }
 finally {
+    # Finalize independently of a successful process/kill; do not skip unlock
+    # when EDR collection itself failed.
+    try {
+        $finalResponse = curl.exe --fail -s -X POST "$Server/api/logs/edr/stop"
+        if ($LASTEXITCODE -ne 0 -or -not ($finalResponse | ConvertFrom-Json).success) {
+            Write-Host "Warning: EDR observation could not be finalized successfully" -ForegroundColor Yellow
+        }
+        Get-EdrAlerts -Server $Server -Sleep 0 -Count 1
+    }
+    catch {
+        Write-Host "Warning: EDR finalization failed: $_" -ForegroundColor Yellow
+    }
     # Release Lock (always execute)
     #Write-Host "`nReleasing lock..." -ForegroundColor Cyan
     $unlockResponse = curl.exe -s -X POST "$Server/api/lock/release"

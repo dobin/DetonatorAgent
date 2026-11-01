@@ -193,6 +193,16 @@ def main():
                 print(Fore.YELLOW + "Warning: Failed to kill process")
 
     finally:
+        # Also close collection after AV write blocks and launch errors, where
+        # no successful process exists for the legacy kill endpoint.
+        try:
+            final_response = requests.post(f"{base_url}/api/logs/edr/stop", timeout=30)
+            if final_response.status_code != 200 or final_response.json().get("success") is not True:
+                print(Fore.YELLOW + "Warning: EDR observation could not be finalized successfully")
+            else:
+                get_edr_alerts(base_url=base_url, sleep_time=0, count=1)
+        except Exception as exc:
+            print(Fore.YELLOW + f"Warning: EDR finalization failed: {exc}")
         # Release Lock (always execute)
         try:
             unlock_response = requests.post(f"{base_url}/api/lock/release", timeout=5)

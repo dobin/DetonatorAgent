@@ -31,6 +31,8 @@ public class LogFileEdrPlugin : IEdrService {
 
     private long _startOffset = -1;
     private long _stopOffset = -1;
+    private bool _sourceFailed;
+    private bool _sourceExisted;
 
     public LogFileEdrPlugin(ILogger<LogFileEdrPlugin> logger) {
         _logger = logger;
@@ -49,25 +51,36 @@ public class LogFileEdrPlugin : IEdrService {
     private long CurrentFileLength() {
         try {
             var info = new FileInfo(_logFilePath);
-            return info.Exists ? info.Length : 0;
+            var length = info.Length; // Unlike Exists, stat failures propagate.
+            _sourceExisted = true;
+            return length;
+        }
+        catch (FileNotFoundException) when (!_sourceExisted && Directory.Exists(Path.GetDirectoryName(_logFilePath))) {
+            // A lazy-created log is allowed only while its parent is readable.
+            return 0;
         }
         catch (Exception ex) {
             _logger.LogWarning(ex, "LogFile Plugin: Failed to stat {Path}", _logFilePath);
+            _sourceFailed = true;
             return 0;
         }
     }
 
     public bool StartCollection() {
+        _sourceFailed = false;
+        _sourceExisted = false;
         _startOffset = CurrentFileLength();
         _stopOffset = -1;
         _logger.LogInformation("LogFile Plugin: Started collection at offset {Offset}", _startOffset);
-        return true;
+        return !_sourceFailed;
     }
 
     public bool StopCollection() {
+        if (_startOffset < 0) return false;
+        if (_stopOffset >= 0) return !_sourceFailed;
         _stopOffset = CurrentFileLength();
         _logger.LogInformation("LogFile Plugin: Stopped collection at offset {Offset}", _stopOffset);
-        return true;
+        return !_sourceFailed;
     }
 
     public EdrAlertsResponse GetEdrAlerts() {
@@ -82,14 +95,11 @@ public class LogFileEdrPlugin : IEdrService {
             return response;
         }
 
-        if (!File.Exists(_logFilePath)) {
-            _logger.LogInformation("LogFile Plugin: Log file {Path} does not exist yet", _logFilePath);
-            response.Success = true;
-            return response;
-        }
+        if (_sourceFailed) return response;
 
         try {
             long upper = _stopOffset >= 0 ? _stopOffset : CurrentFileLength();
+            if (_sourceFailed) return response;
             if (upper < _startOffset) {
                 // File was truncated / rotated. Read from 0 to upper.
                 _logger.LogWarning("LogFile Plugin: File appears rotated (upper < start), reading from 0");

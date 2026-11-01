@@ -28,6 +28,7 @@ public class NoneEdrPlugin : IEdrService {
     public EdrAlertsResponse GetEdrAlerts() {
         return new EdrAlertsResponse {
             Success = true,
+            MonitoringEnabled = false,
             Alerts = new List<SubmissionAlert>(),
             Detected = false
         };

@@ -17,13 +17,15 @@ namespace DetonatorAgent.EdrPlugins;
 [EdrPlugin("defender", EdrPlatform.Windows, WindowsDefault = true)]
 public class DefenderEdrPlugin : IEdrService {
     private readonly ILogger<DefenderEdrPlugin> _logger;
+    private readonly Func<string>? _readEvents;
 
     private DateTime _startTime = default;
     private DateTime _stopTime = default;
 
 
-    public DefenderEdrPlugin(ILogger<DefenderEdrPlugin> logger) {
+    public DefenderEdrPlugin(ILogger<DefenderEdrPlugin> logger, Func<string>? readEvents = null) {
         _logger = logger;
+        _readEvents = readEvents;
     }
 
 
@@ -37,6 +39,8 @@ public class DefenderEdrPlugin : IEdrService {
 
 
     public bool StopCollection() {
+        if (_startTime == default) return false;
+        if (_stopTime != default) return true;
         _stopTime = DateTime.UtcNow;  // Use UTC to match Event Log SystemTime
         _logger.LogInformation("Defender Plugin: Stopping Windows Defender EDR log collection at {StopTime}",
             _stopTime.ToString("yyyy-MM-ddTHH:mm:ss.fff"));
@@ -53,13 +57,14 @@ public class DefenderEdrPlugin : IEdrService {
         }
 
         var rawLogs = GetDefenderEventsSince();
+        if (rawLogs == null) return new EdrAlertsResponse { Success = false };
         var edrAlertsResponse = ParseDefenderEvents(rawLogs);
         return edrAlertsResponse;
     }
 
 
     [SupportedOSPlatform("windows")]
-    private string GetDefenderEventsSince() {
+    private string? GetDefenderEventsSince() {
         // Convert to the format expected by Event Log queries (ISO 8601 format with Z suffix)
         // Windows Event Log SystemTime is in UTC
         // Note that we ROUND DOWN with .000000000Z for start time
@@ -73,6 +78,8 @@ public class DefenderEdrPlugin : IEdrService {
         }
 
         try {
+            // Injectable backend seam for portable failure/empty-read tests.
+            if (_readEvents != null) return _readEvents();
             // XPath query for filtering events by time range
             string query = $"*[System[TimeCreated[@SystemTime >= '{startTimeStr}' and @SystemTime <= '{endTimeStr}']]]";
 
@@ -100,6 +107,7 @@ public class DefenderEdrPlugin : IEdrService {
                         }
                         catch (Exception ex) {
                             _logger.LogWarning(ex, "Defender Plugin: Failed to convert event {EventId} to XML", eventRecord.Id);
+                            return null; // Incomplete reads must never look clean.
                         }
                     }
                 }
@@ -108,9 +116,11 @@ public class DefenderEdrPlugin : IEdrService {
             }
             catch (EventLogNotFoundException) {
                 _logger.LogWarning("Defender Plugin: Windows Defender Operational log not found. This might be expected on some systems.");
+                return null;
             }
             catch (UnauthorizedAccessException) {
                 _logger.LogWarning("Defender Plugin: Access denied to Windows Defender Operational log. Administrator privileges may be required.");
+                return null;
             }
 
             allEvents.AppendLine("</Events>");
@@ -118,7 +128,7 @@ public class DefenderEdrPlugin : IEdrService {
         }
         catch (Exception ex) {
             _logger.LogError(ex, "Error retrieving Windows Defender events");
-            return "<Events>\n<!-- Error retrieving events: " + ex.Message + " -->\n</Events>";
+            return null;
         }
     }
 

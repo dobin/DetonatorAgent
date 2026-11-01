@@ -66,6 +66,11 @@ Windows/VM checks still required after deployment:
   does not attempt execution after confirmed pre-launch detection.
 
 - **POST /api/execute/kill** - Kill the last executed process
+  - Optional query `stop_collection=true` preserves legacy behavior: also stop
+    EDR collection. Use `stop_collection=false` to keep observing delayed alerts
+    after process cleanup, then explicitly finalize with `/api/logs/edr/stop`.
+  - Natural process exit does **not** stop collection, including AutoIt/FlaUI,
+    direct execution, DLL hosts, and Linux execution.
   - Response:
     - `status`: "ok" or "error"
     - `message`: Success/error message
@@ -93,20 +98,37 @@ Windows/VM checks still required after deployment:
 
 ### Logs Controller
 
-- **GET /api/logs/edr** - Get EDR logs with version info
-  - Automatically stops EDR collection before retrieving logs
+- **GET /api/logs/edr** - Read cumulative EDR alerts without stopping collection
   - Returns:
-    - `logs`: EDR event logs
-    - `edr_version`: EDR software version
-    - `plugin_version`: EDR plugin version
+    - `success`: whether the source was read and parsed completely
+    - `alerts`: collected alert objects
+    - `detected`: positive detection evidence
+    - `monitoringEnabled`: false for `none` and no-op test plugins
   - Response example:
     ```json
     {
-      "logs": "...",
-      "edr_version": "4.18.24070.5",
-      "plugin_version": "1.0.0"
+      "success": true,
+      "alerts": [],
+      "detected": false,
+      "monitoringEnabled": true
     }
     ```
+
+- **POST /api/logs/edr/stop** - Freeze the collection window and return final
+  cumulative alerts with the same response shape as GET. Works even when AV
+  blocked the write or launch and there is no process. Repeated stops preserve
+  the original cutoff. Missing/inaccessible Event Logs, incomplete reads, and
+  malformed Fibratus payloads return `success=false`, not a clean empty result.
+
+  Recommended orchestrator sequence: execute → poll runtime → kill with
+  `stop_collection=false` → poll a bounded grace period → POST final collection
+  → persist alerts → unlock → shut down/reset the VM. Negative verdicts must
+  remain pending until final collection (and any cloud monitoring) is complete.
+
+  VM validation: use a harmless short-lived program and confirm the collection
+  window remains open after it exits. Verify delayed detections are imported
+  during the grace period, AutoIt does not immediately stop collection, and
+  inaccessible Event Logs produce `observation_failed` rather than `not_detected`.
 
 - **GET /api/logs/execution** - Get execution logs (PID, stdout, stderr)
   - Returns:

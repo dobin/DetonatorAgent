@@ -102,6 +102,8 @@ public sealed class RustinelEdrPlugin : IEdrService
 
     public bool StopCollection()
     {
+        if (_startTimeUtc == default) return false;
+        if (_stopTimeUtc != default) return true;
         _stopTimeUtc = _timeProvider.GetUtcNow().UtcDateTime;
         _logger.LogInformation("Rustinel Plugin: Stopped collection at {StopTime:O}", _stopTimeUtc);
         return true;
@@ -125,6 +127,8 @@ public sealed class RustinelEdrPlugin : IEdrService
 
         try
         {
+            if (!Directory.Exists(_logsDirectory))
+                throw new IOException($"Rustinel alert directory is unavailable: {_logsDirectory}");
             foreach (var date in DatesInRange(_startTimeUtc, endTimeUtc))
             {
                 var path = Path.Combine(_logsDirectory, AlertFilePrefix + date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
