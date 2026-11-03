@@ -42,7 +42,9 @@ public sealed class WindowsExecutionServiceFlaUi : IExecutionService
     {
         lock (_stateLock)
         {
-            _droppedFilePath = string.Empty;
+            if (_lastProcessId != 0 || _lastExplorerWindowHandle != 0 || _droppedFilePath != string.Empty)
+                return new FileWriteResult(FileWriteStatus.Failed, "Previous attempt must be cleaned up before writing");
+            _droppedFilePath = filePath;
             _lastProcessId = 0;
             _lastExplorerWindowHandle = 0;
             _lastStdout = string.Empty;
@@ -192,6 +194,7 @@ public sealed class WindowsExecutionServiceFlaUi : IExecutionService
 
     public async Task<(bool Success, string? ErrorMessage)> KillLastExecutionAsync()
     {
+        var errors = new List<string>();
         int pid;
         nint explorerHandle;
         string droppedFilePath;
@@ -210,60 +213,46 @@ public sealed class WindowsExecutionServiceFlaUi : IExecutionService
                 if (!process.HasExited)
                 {
                     process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync();
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    await process.WaitForExitAsync(deadline.Token);
                 }
+                _lastProcessId = 0;
             }
             catch (ArgumentException)
             {
                 // The process already exited.
+                _lastProcessId = 0;
             }
             catch (InvalidOperationException)
             {
                 // The process already exited.
+                _lastProcessId = 0;
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Could not stop FlaUI execution process {Pid}", pid);
+                errors.Add(ex.Message);
             }
         }
 
         if (explorerHandle != 0)
         {
-            PostMessage(explorerHandle, WmClose, 0, 0);
+            if (!PostMessage(explorerHandle, WmClose, 0, 0) && IsWindow(explorerHandle)) errors.Add("Could not close Explorer window");
+            else {
+                await Task.Delay(300);
+                if (IsWindow(explorerHandle)) errors.Add("Explorer window has not closed");
+                else _lastExplorerWindowHandle = 0;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(droppedFilePath))
         {
-            for (var attempt = 0; attempt < 3 && File.Exists(droppedFilePath); attempt++)
-            {
-                try
-                {
-                    File.Delete(droppedFilePath);
-                }
-                catch (IOException) when (attempt < 2)
-                {
-                    await Task.Delay(300);
-                }
-                catch (UnauthorizedAccessException) when (attempt < 2)
-                {
-                    await Task.Delay(300);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Could not delete dropped file {FilePath}", droppedFilePath);
-                    break;
-                }
-            }
+            var deleteError = await ExecutionCleanup.DeleteFileAsync(droppedFilePath);
+            if (deleteError == null) _droppedFilePath = string.Empty;
+            else errors.Add(deleteError);
         }
 
-        lock (_stateLock)
-        {
-            _lastProcessId = 0;
-            _lastExplorerWindowHandle = 0;
-            _droppedFilePath = string.Empty;
-        }
-
-        return (true, "FlaUI execution cleanup completed");
+        return (errors.Count == 0, errors.Count == 0 ? "FlaUI execution cleanup completed" : string.Join("; ", errors));
     }
 
     public Task<(int Pid, string Stdout, string Stderr)> GetExecutionLogsAsync()
@@ -441,4 +430,8 @@ public sealed class WindowsExecutionServiceFlaUi : IExecutionService
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PostMessage(nint hWnd, uint message, nint wParam, nint lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(nint hWnd);
 }

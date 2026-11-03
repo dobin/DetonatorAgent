@@ -123,6 +123,7 @@ if ($lockStatus -ne 0) {
 }
 #Write-Host "Lock acquired successfully" -ForegroundColor Green
 
+$attemptMayOwnResources = $false
 try {
     # Encrypt file
     $xorKey = Get-Random -Minimum 1 -Maximum 256
@@ -165,6 +166,7 @@ try {
     
     # Execute
     Write-Host "Executing file on DetonatorAgent..."
+    $attemptMayOwnResources = $true
     $execResponse = & curl.exe $curlArgs
     $execStatus = $LASTEXITCODE
     if ($execStatus -ne 0) {
@@ -176,6 +178,10 @@ try {
     try {
         $responseObj = $execResponse | ConvertFrom-Json
         $status = $responseObj.status # "virus", "ok", "error"
+        if ($responseObj.attemptAccepted -eq $false) {
+            $attemptMayOwnResources = $false
+            throw "Request was rejected before creating an attempt: $($responseObj.message)"
+        }
     }
     catch {
         Write-Host "Warning: Failed to parse execution response" -ForegroundColor Red
@@ -232,9 +238,18 @@ try {
 
 }
 finally {
+    try {
+        if (-not $attemptMayOwnResources) { throw "No accepted attempt; skipping previous run cleanup" }
+        $cleanupResponse = curl.exe --fail --connect-timeout 3 --max-time 30 -s -X POST "$Server/api/execute/kill?stop_collection=false"
+        if ($LASTEXITCODE -ne 0 -or ($cleanupResponse | ConvertFrom-Json).status -ne "ok") {
+            Write-Host "Warning: attempt cleanup did not complete" -ForegroundColor Yellow
+        }
+    }
+    catch { Write-Host "Warning: attempt cleanup failed: $_" -ForegroundColor Yellow }
     # Finalize independently of a successful process/kill; do not skip unlock
     # when EDR collection itself failed.
     try {
+        if (-not $attemptMayOwnResources) { throw "No accepted attempt; skipping previous collection" }
         $finalResponse = curl.exe --fail -s -X POST "$Server/api/logs/edr/stop"
         if ($LASTEXITCODE -ne 0 -or -not ($finalResponse | ConvertFrom-Json).success) {
             Write-Host "Warning: EDR observation could not be finalized successfully" -ForegroundColor Yellow

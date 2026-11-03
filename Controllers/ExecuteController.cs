@@ -42,6 +42,8 @@ public class ExecuteController : ControllerBase {
     {
         _logger.LogInformation("Exec: Execute request received for file: {FileName}", file?.FileName ?? "null");
 
+        var gateHeld = false;
+        var attemptAccepted = false;
         try {
             // Resolve the execution service from DI by ExecutionTypeName.
             // On Windows the DI container has "exec", "autoit", "clickfix".
@@ -53,6 +55,7 @@ public class ExecuteController : ControllerBase {
                     execution_mode, available);
                 return BadRequest(new ExecuteFileResponse {
                     Status = "error",
+                    AttemptAccepted = false,
                     Message = $"Unknown execution_mode '{execution_mode}'. Available: {available}"
                 });
             }
@@ -66,6 +69,7 @@ public class ExecuteController : ControllerBase {
                     _logger.LogWarning("Exec: Invalid xor_key value: {XorKey}. Must be between 0 and 255", xor_key.Value);
                     return BadRequest(new ExecuteFileResponse {
                         Status = "error",
+                        AttemptAccepted = false,
                         Message = $"Invalid xor_key value: {xor_key.Value}. Must be between 0 and 255"
                     });
                 }
@@ -80,6 +84,7 @@ public class ExecuteController : ControllerBase {
 
                 return BadRequest(new ExecuteFileResponse {
                     Status = "error",
+                    AttemptAccepted = false,
                     Message = "Invalid request: filename or file data is missing"
                 });
             }
@@ -96,17 +101,33 @@ public class ExecuteController : ControllerBase {
                 fileContent = memoryStream.ToArray();
             }
 
+            await _executionTracking.LifecycleGate.WaitAsync(HttpContext.RequestAborted);
+            gateHeld = true;
+            var previous = _executionTracking.GetLastExecutionService();
+            if (previous != null) {
+                var (cleaned, cleanupError) = await previous.KillLastExecutionAsync();
+                if (!cleaned) {
+                    return Conflict(new ExecuteFileResponse {
+                        Status = "error", AttemptAccepted = false, Message = $"Previous attempt still requires cleanup: {cleanupError}", ExecutionStarted = false
+                    });
+                }
+            }
+
             // Start EDR collection
             // This should be before StartProcess() to capture all events
             // But that makes us miss some events like RTP, which seems to be starting on file write?
             // Better do it before writing the file to be sure
             if (!_edrService.StartCollection()) {
                 return StatusCode(500, new ExecuteFileResponse {
-                    Status = "error", Message = "Could not start EDR collection", ExecutionStarted = false
+                    Status = "error", AttemptAccepted = false, Message = "Could not start EDR collection", ExecutionStarted = false
                 });
             }
 
             // Write the file
+            // Own the attempt before writing: partial writes, AV blocks, failed
+            // launches and exceptions must never point /kill at the old mode.
+            _executionTracking.SetLastExecutionService(executionService);
+            attemptAccepted = true;
             _logger.LogInformation("Exec: Writing file: {FilePath}", filePath);
             var writeStartedAtUtc = DateTime.UtcNow;
             var writeResult = executionService.WriteFile(filePath, fileContent, xorKeyByte);
@@ -174,7 +195,6 @@ public class ExecuteController : ControllerBase {
                 });
             } else {
                 _logger.LogInformation("Exec: Malware executed successfully with PID: {Pid}", pid);
-                _executionTracking.SetLastExecutionService(executionService);
 
                 if (pid == 0) {
                     return Ok(new ExecuteFileResponse {
@@ -196,13 +216,18 @@ public class ExecuteController : ControllerBase {
             _logger.LogError(ex, "Error in /api/exec");
             return StatusCode(500, new ExecuteFileResponse {
                 Status = "error",
+                AttemptAccepted = attemptAccepted,
                 Message = "Internal server error"
             });
+        }
+        finally {
+            if (gateHeld) _executionTracking.LifecycleGate.Release();
         }
     }
 
     [HttpPost("kill")]
     public async Task<ActionResult<KillResponse>> KillLastExecution([FromQuery] bool stop_collection = true) {
+        await _executionTracking.LifecycleGate.WaitAsync();
         try {
             _logger.LogInformation("Exec: Kill request received");
 
@@ -221,11 +246,8 @@ public class ExecuteController : ControllerBase {
             // Get the last used execution service
             var executionService = _executionTracking.GetLastExecutionService();
             if (executionService == null) {
-                _logger.LogWarning("Exec: No execution service found - no execution has been run yet");
-                return BadRequest(new KillResponse {
-                    Status = "error",
-                    Message = "No execution service found - no execution has been run yet"
-                });
+                if (!collectionStopped) return StatusCode(500, new KillResponse { Status = "error", Message = "Could not stop EDR collection" });
+                return Ok(new KillResponse { Status = "ok", Message = "No execution resources to clean up" });
             }
 
             var (success, errorMessage) = await executionService.KillLastExecutionAsync();
@@ -248,6 +270,9 @@ public class ExecuteController : ControllerBase {
                 Status = "error",
                 Message = "Internal server error"
             });
+        }
+        finally {
+            _executionTracking.LifecycleGate.Release();
         }
     }
 }

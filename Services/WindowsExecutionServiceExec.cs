@@ -16,6 +16,7 @@ public class WindowsExecutionServiceExec : IExecutionService {
     private string _lastStdout = string.Empty;
     private string _lastStderr = string.Empty;
     private Process? _lastProcess = null;
+    private Task? _outputTask;
     private List<string> _cleanupFiles = new List<string>();
     private readonly object _processLock = new object();
 
@@ -29,6 +30,16 @@ public class WindowsExecutionServiceExec : IExecutionService {
         // - with optional XOR decoding
         // - to the given filePath
         // - unzip it there if it's a .zip file
+        lock (_processLock) {
+            if (_lastProcess != null || _cleanupFiles.Count > 0) {
+                return new FileWriteResult(FileWriteStatus.Failed, "Previous attempt must be cleaned up before writing");
+            }
+            _lastProcessId = 0;
+            _lastStdout = _lastStderr = string.Empty;
+            _executableFilePath = string.Empty;
+            _outputTask = null;
+            _cleanupFiles.Add(filePath); // Includes partial/blocked writes.
+        }
         try {
             _logger.LogInformation("Writing malware to: {FilePath}, xorkey: {XorKey}", filePath, xorKey.HasValue ? xorKey.Value.ToString() : "none");
 
@@ -46,10 +57,6 @@ public class WindowsExecutionServiceExec : IExecutionService {
             }
             _logger.LogInformation("Successfully wrote malware to: {FilePath}", filePath);
             _executableFilePath = filePath;
-
-            // Add the dropped file to cleanup list
-            _cleanupFiles.Clear();
-            _cleanupFiles.Add(filePath);
 
             // If it's a .zip file, extract it into the same directory
             var fileExtension = Path.GetExtension(filePath).ToLowerInvariant();
@@ -76,15 +83,19 @@ public class WindowsExecutionServiceExec : IExecutionService {
                                 _logger.LogInformation("First file in zip (alphabetically): {FilePath}", _executableFilePath);
                             }
                             
-                            // Extract all files
-                            archive.ExtractToDirectory(extractPath, overwriteFiles: true);
-                            
-                            // Add all extracted files to cleanup list
-                            _cleanupFiles.Clear();
+                            // Register each validated destination before extracting
+                            // it, so a partial extraction remains cleanable. Never
+                            // register traversal paths the ZIP extractor would reject.
+                            var root = Path.GetFullPath(extractPath) + Path.DirectorySeparatorChar;
                             foreach (var entry in archive.Entries) {
                                 if (!string.IsNullOrEmpty(entry.Name)) {
-                                    var extractedFilePath = Path.Combine(extractPath, entry.FullName);
+                                    var extractedFilePath = Path.GetFullPath(Path.Combine(extractPath, entry.FullName));
+                                    if (!extractedFilePath.StartsWith(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) {
+                                        throw new IOException("ZIP entry escapes the extraction directory");
+                                    }
                                     _cleanupFiles.Add(extractedFilePath);
+                                    Directory.CreateDirectory(Path.GetDirectoryName(extractedFilePath)!);
+                                    entry.ExtractToFile(extractedFilePath, overwrite: true);
                                 }
                             }
                         }
@@ -160,17 +171,8 @@ public class WindowsExecutionServiceExec : IExecutionService {
                 _logger.LogError("Failed to start process: {FilePath}", _executableFilePath);
                 return (false, 0, "Failed to start process");
             }
-            // Get the PID
-            int pid = -1;
-            if (isDll) {
-                // For DLLs executed via rundll32, we don't have a meaningful PID
-                // The PID would be of rundll32.exe itself, not the DLL code
-                _logger.LogInformation("DLL execution: PID not available (rundll32.exe is the host process)");
-                pid = -1;
-            }
-            else {
-                pid = process.Id;
-            }
+            // DLLs still have an owned rundll32 host that must be cleanable.
+            int pid = process.Id;
             lock (_processLock) {
                 _lastProcessId = pid;
                 _lastProcess = process;
@@ -181,7 +183,7 @@ public class WindowsExecutionServiceExec : IExecutionService {
 
             // For non-DLL executions, capture stdout/stderr
             if (!isDll) {
-                _ = Task.Run(async () => {
+                _outputTask = Task.Run(async () => {
                     try {
                         // Read stdout and stderr asynchronously
                         var stdoutTask = process.StandardOutput.ReadToEndAsync();
@@ -193,8 +195,10 @@ public class WindowsExecutionServiceExec : IExecutionService {
                         var stderr = await stderrTask;
 
                         lock (_processLock) {
-                            _lastStdout = stdout;
-                            _lastStderr = stderr;
+                            if (ReferenceEquals(_lastProcess, process)) {
+                                _lastStdout = stdout;
+                                _lastStderr = stderr;
+                            }
                         }
 
                         _logger.LogInformation("Process {Pid} completed. Stdout length: {StdoutLen}, Stderr length: {StderrLen}", 
@@ -207,7 +211,7 @@ public class WindowsExecutionServiceExec : IExecutionService {
             }
             else {
                 // For DLL executions, just wait for completion
-                _ = Task.Run(async () => {
+                _outputTask = Task.Run(async () => {
                     try {
                         await process.WaitForExitAsync();
                         _logger.LogInformation("Process {Pid} completed.", pid);
@@ -235,96 +239,23 @@ public class WindowsExecutionServiceExec : IExecutionService {
     }
 
     public async Task<(bool Success, string? ErrorMessage)> KillLastExecutionAsync() {
-        bool killOk = true;
-        string? killErr = null;
-
-        try {
-            Process? processToKill = null;
-            int pidToKill = 0;
-
+        var errors = new List<string>();
+        var (stopped, stopError) = await ExecutionCleanup.StopProcessAsync(_lastProcess, _outputTask);
+        if (!stopped) errors.Add(stopError ?? "Could not stop process");
+        else {
             lock (_processLock) {
-                if (_lastProcessId == 0 || _lastProcessId == -1) {
-                    _logger.LogWarning("No process to kill - no last execution found");
-                    return (true, "No process to kill - no last execution found");
-                }
-                pidToKill = _lastProcessId;
-                processToKill = _lastProcess;
-            }
-
-            _logger.LogInformation("Attempting to kill process with PID: {Pid}", pidToKill);
-
-            try {
-                // Try to kill using the stored process reference first
-                if (processToKill != null && !processToKill.HasExited) {
-                    processToKill.Kill();
-                    await processToKill.WaitForExitAsync();
-                    _logger.LogInformation("Successfully killed process with PID: {Pid} using process reference", pidToKill);
-                }
-                else {
-                    // Fallback to getting process by ID
-                    var process = Process.GetProcessById(pidToKill);
-                    process.Kill();
-                    await process.WaitForExitAsync();
-                    _logger.LogInformation("Successfully killed process with PID: {Pid} using process ID", pidToKill);
-                }
-
-                lock (_processLock) {
-                    _lastProcess?.Dispose();
-                    _lastProcess = null;
-                }
-            }
-            catch (ArgumentException) {
-                _logger.LogWarning("Process with PID {Pid} not found - may have already exited", pidToKill);
-                lock (_processLock) { _lastProcess?.Dispose(); _lastProcess = null; }
-            }
-            catch (InvalidOperationException) {
-                _logger.LogWarning("Process with PID {Pid} has already exited", pidToKill);
-                lock (_processLock) { _lastProcess?.Dispose(); _lastProcess = null; }
+                _lastProcess = null;
+                _lastProcessId = 0;
+                _outputTask = null;
             }
         }
-        catch (Exception ex) {
-            _logger.LogError(ex, "Error killing process with PID: {Pid}", _lastProcessId);
-            killOk = false;
-            killErr = ex.Message;
+        foreach (var path in _cleanupFiles.ToArray()) {
+            var error = await ExecutionCleanup.DeleteFileAsync(path);
+            if (error == null) _cleanupFiles.Remove(path);
+            else errors.Add(error);
         }
-
-        // Clean up tracked files regardless of kill result
-        await Task.Delay(500);
-
-        foreach (var fileToDelete in _cleanupFiles) {
-            bool deletionSucceeded = false;
-            Exception? lastException = null;
-
-            // Attempt to delete the file up to 3 times with 0.5s delays
-            for (int attempt = 1; attempt <= 3; attempt++) {
-                try {
-                    if (File.Exists(fileToDelete)) {
-                        File.Delete(fileToDelete);
-                        _logger.LogInformation("Deleted cleanup file: {FilePath}", fileToDelete);
-                        deletionSucceeded = true;
-                        break;
-                    }
-                    else {
-                        deletionSucceeded = true;
-                        break;
-                    }
-                }
-                catch (Exception ex) {
-                    lastException = ex;
-                    if (attempt < 3) {
-                        await Task.Delay(500);
-                    }
-                }
-            }
-
-            // Only log error if all 3 attempts failed
-            if (!deletionSucceeded && lastException != null) {
-                _logger.LogError(lastException, "Failed to delete cleanup file after 3 attempts: {FilePath}", fileToDelete);
-            }
-        }
-        _cleanupFiles.Clear();
-
-        return (killOk, killOk ? "Cleanup done" : killErr);
+        if (_cleanupFiles.Count == 0) _executableFilePath = string.Empty;
+        return (errors.Count == 0, errors.Count == 0 ? "Cleanup done" : string.Join("; ", errors));
     }
 
     public async Task<(int Pid, string Stdout, string Stderr)> GetExecutionLogsAsync() {

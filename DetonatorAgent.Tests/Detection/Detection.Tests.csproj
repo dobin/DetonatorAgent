@@ -24,6 +24,9 @@
     <Compile Include="../../Services/FileWriter.cs" Link="Agent/FileWriter.cs" />
     <Compile Include="../../Services/FileDetectionObserver.cs" Link="Agent/FileDetectionObserver.cs" />
     <Compile Include="../../Services/ExecutionTrackingService.cs" Link="Agent/ExecutionTrackingService.cs" />
+    <Compile Include="../../Services/ExecutionCleanup.cs" Link="Agent/ExecutionCleanup.cs" />
+    <Compile Include="../../Services/LockService.cs" Link="Agent/LockService.cs" />
+    <Compile Include="../../Controllers/LockController.cs" Link="Agent/LockController.cs" />
     <Compile Include="../../Services/WindowsExecutionServiceExec.cs" Link="Agent/WindowsExecutionServiceExec.cs" />
     <Compile Include="../../Services/LinuxExecutionService.cs" Link="Agent/LinuxExecutionService.cs" />
     <Compile Include="../../Controllers/ExecuteController.cs" Link="Agent/ExecuteController.cs" />

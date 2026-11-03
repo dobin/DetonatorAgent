@@ -16,9 +16,9 @@ public class LockController : ControllerBase {
     }
 
     [HttpPost("acquire")]
-    public ActionResult AcquireLock() {
+    public ActionResult AcquireLock([FromQuery] string? owner_token = null) {
         try {
-            if (!_lockService.TryAcquireLock()) {
+            if (!_lockService.TryAcquireLock(owner_token)) {
                 var errorResponse = new LockErrorResponse {
                     Status = "error",
                     Message = "Resource is already in use"
@@ -40,9 +40,13 @@ public class LockController : ControllerBase {
     }
 
     [HttpPost("release")]
-    public ActionResult ReleaseLock() {
+    public ActionResult ReleaseLock([FromQuery] string? owner_token = null) {
         try {
-            _lockService.ReleaseLock();
+            if (owner_token != null) {
+                if (!_lockService.ReleaseOwnedLock(owner_token))
+                    return Conflict(new LockErrorResponse { Message = "Lock belongs to another owner or expired" });
+            }
+            else _lockService.ReleaseLock(); // Existing manual/admin release API.
             return Ok();
         }
         catch (Exception ex) {
@@ -56,10 +60,11 @@ public class LockController : ControllerBase {
     }
 
     [HttpGet("status")]
-    public ActionResult<LockStatusResponse> GetLockStatus() {
+    public ActionResult<LockStatusResponse> GetLockStatus([FromQuery] string? owner_token = null) {
         try {
             var response = new LockStatusResponse {
-                InUse = _lockService.IsInUse
+                InUse = _lockService.IsInUse,
+                OwnedByRequester = owner_token != null && _lockService.IsOwnedBy(owner_token)
             };
 
             return Ok(response);

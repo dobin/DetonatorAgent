@@ -97,6 +97,7 @@ def main():
         
     temp_file_path = None
     status = ""
+    attempt_may_own_resources = False
     
     try:
         # Encrypt file via basic XOR
@@ -132,12 +133,15 @@ def main():
         
         with open(temp_file_path, "rb") as tf:
             files = {"file": (file_name, tf)}
-            exec_response = requests.post(f"{base_url}/api/execute/exec", data=payload, files=files)
+            attempt_may_own_resources = True
+            exec_response = requests.post(f"{base_url}/api/execute/exec", data=payload, files=files, timeout=(3, 180))
             
         if exec_response.status_code != 200:
             print(Fore.RED + f"Error: Failed to execute file (HTTP status code: {exec_response.status_code})")
             try:
                 error_detail = exec_response.json()
+                if isinstance(error_detail, dict) and error_detail.get("attemptAccepted") is False:
+                    attempt_may_own_resources = False
                 print(Fore.RED + f"Server error: {error_detail}")
             except Exception:
                 if exec_response.text:
@@ -193,9 +197,21 @@ def main():
                 print(Fore.YELLOW + "Warning: Failed to kill process")
 
     finally:
+        # Cleanup belongs to the attempted request, not just status="ok".
+        # This also covers partial writes and responses lost after GUI launch.
+        try:
+            if not attempt_may_own_resources:
+                raise RuntimeError("No accepted attempt; skipping cleanup of previous run")
+            cleanup = requests.post(f"{base_url}/api/execute/kill", params={"stop_collection": False}, timeout=(3, 30))
+            if cleanup.status_code != 200 or cleanup.json().get("status") != "ok":
+                print(Fore.YELLOW + "Warning: attempt cleanup did not complete")
+        except Exception as exc:
+            print(Fore.YELLOW + f"Warning: attempt cleanup failed: {exc}")
         # Also close collection after AV write blocks and launch errors, where
         # no successful process exists for the legacy kill endpoint.
         try:
+            if not attempt_may_own_resources:
+                raise RuntimeError("No accepted attempt; skipping previous collection")
             final_response = requests.post(f"{base_url}/api/logs/edr/stop", timeout=30)
             if final_response.status_code != 200 or final_response.json().get("success") is not True:
                 print(Fore.YELLOW + "Warning: EDR observation could not be finalized successfully")

@@ -23,6 +23,9 @@
       it is known not to have started, null when unknown (e.g. Explorer PID lookup failed)
     - `detectionEvidence`: `windows_error` or `defender_file_alert`, or null
     - `nativeErrorCode`: Windows AV error 225/226 when available
+    - `attemptAccepted`: false if rejected before a new collection/write attempt
+      (validation failure, failed previous cleanup, or collection startup failure).
+      Clients must not attach existing logs to a rejected request.
   - Response examples:
     ```json
     {"status": "ok", "pid": 1234}
@@ -66,6 +69,10 @@ Windows/VM checks still required after deployment:
   does not attempt execution after confirmed pre-launch detection.
 
 - **POST /api/execute/kill** - Kill the last executed process
+  - Cleans the most recent **attempt**, even if writing/launching failed and no
+    PID exists. Repeated calls are safe; failed deletions remain tracked for retry.
+    A new attempt first cleans previous resources and returns HTTP 409 if that
+    cleanup cannot complete. Write/start and cleanup are serialized across modes.
   - Optional query `stop_collection=true` preserves legacy behavior: also stop
     EDR collection. Use `stop_collection=false` to keep observing delayed alerts
     after process cleanup, then explicitly finalize with `/api/logs/edr/stop`.
@@ -161,6 +168,10 @@ Windows/VM checks still required after deployment:
 ### Lock Controller
 
 - **POST /api/lock/acquire** - Acquire resource lock
+  - Optional `owner_token` query parameter identifies the caller. Reacquiring
+    with the same token is idempotent. After a lost response, query status with
+    the same token; `ownedByRequester=true` confirms ownership without exposing
+    the token to other clients.
   - Returns: 200 OK if successful, 409 Conflict if already locked
   - Error response (409):
     ```json
@@ -168,11 +179,14 @@ Windows/VM checks still required after deployment:
     ```
 
 - **POST /api/lock/release** - Release resource lock
+  - With `owner_token`, releases only that owner's lock (HTTP 409 otherwise).
+    Tokenless release remains available for existing manual/admin clients.
   - Returns: 200 OK
 
 - **GET /api/lock/status** - Check lock status
   - Returns:
     - `in_use`: Boolean indicating if resource is locked
+    - `ownedByRequester`: whether the optional supplied owner token owns it
   - Response example:
     ```json
     {"in_use": false}

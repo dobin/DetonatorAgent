@@ -18,6 +18,7 @@ public class WindowsExecutionServiceClickfix : IExecutionService {
     }
 
     public FileWriteResult WriteFile(string filePath, byte[] content, byte? xorKey = null) {
+        cmd = string.Empty;
         cmd = System.Text.Encoding.UTF8.GetString(content);
 
         // xor decode
@@ -57,7 +58,8 @@ public class WindowsExecutionServiceClickfix : IExecutionService {
     }
 
     public Task<(bool Success, string? ErrorMessage)> KillLastExecutionAsync() {
-        return Task.FromResult((true, null as string));
+        cmd = string.Empty;
+        return Task.FromResult((true, (string?)"Command state cleared; clickfix has no tracked payload process"));
     }
 
     public Task<(int Pid, string Stdout, string Stderr)> GetExecutionLogsAsync() {

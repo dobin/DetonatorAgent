@@ -11,6 +11,7 @@ public class ExecuteFileRequest {
 }
 
 public class ExecuteFileResponse {
+    public bool AttemptAccepted { get; set; } = true;
     public string Status { get; set; } = string.Empty;
     public int? Pid { get; set; }
     public string? Message { get; set; }
@@ -47,6 +48,7 @@ public class ExecutionTypesResponse {
 public class LockStatusResponse {
     [JsonPropertyName("in_use")]
     public bool InUse { get; set; }
+    public bool OwnedByRequester { get; set; }
 }
 
 public class LockErrorResponse {

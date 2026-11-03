@@ -180,7 +180,8 @@
 
     async function killProcess() {
         try {
-            await fetch("/api/execute/kill", { method: "POST" });
+            const result = await fetchJson("/api/execute/kill?stop_collection=false", { method: "POST", signal: AbortSignal.timeout(30000) });
+            if (!result.ok || result.data?.status !== "ok") console.warn("Attempt cleanup incomplete:", result);
         } catch (e) {
             console.warn("Kill failed:", e);
         }
@@ -320,6 +321,7 @@
             return;
         }
 
+        let attemptMayOwnResources = false;
         try {
             setStatus("Encrypting file…");
             const { blob, key } = await xorEncryptFile(file);
@@ -329,6 +331,7 @@
                 : file.name;
 
             setStatus(`Uploading ${fileName} (${blob.size} bytes)…`);
+            attemptMayOwnResources = true; // Also recover a lost upload response.
             const execResult = await uploadAndExecute({
                 blob,
                 fileName,
@@ -337,6 +340,10 @@
                 executableArgs,
                 executionMode,
             });
+            if (execResult.data?.attemptAccepted === false) {
+                attemptMayOwnResources = false;
+                throw new Error(execResult.data?.message || "Agent rejected the request before starting an attempt.");
+            }
 
             const status = execResult.data?.status ?? "error";
             setStatus(`Execution status: ${status}`);
@@ -357,6 +364,7 @@
                 setStatus("Execution error.");
             }
 
+            if (status !== "ok") await killProcess();
             setStatus("Fetching final logs…");
             await finalizeCollection();
             await renderFinalResults(execResult);
@@ -370,7 +378,10 @@
             resultMessage.textContent = err.message;
             resultMessage.hidden = false;
         } finally {
-            await finalizeCollection();
+            if (attemptMayOwnResources) {
+                await killProcess();
+                await finalizeCollection();
+            }
             await releaseLock();
             submitBtn.disabled = false;
         }

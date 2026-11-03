@@ -34,7 +34,14 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
     }
 
     public FileWriteResult WriteFile(string filePath, byte[] content, byte? xorKey = null) {
-        droppedFilePath = "";
+        lock (_processLock) {
+            if (_lastProcessId != 0 || _lastExplorerWindowHandle != 0 || droppedFilePath != "" || _lastMountedIsoPath != null) {
+                return new FileWriteResult(FileWriteStatus.Failed, "Previous attempt must be cleaned up before writing");
+            }
+            droppedFilePath = filePath; // Preserve partial/blocked write ownership.
+            _lastStdout = _lastStderr = string.Empty;
+            _lastExtractionPath = null;
+        }
         try {
             _logger.LogInformation("Writing malware to: {FilePath}, xorkey: {XorKey}", filePath, xorKey.HasValue ? xorKey.Value.ToString() : "none");
             // Ensure directory exists
@@ -61,13 +68,6 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
     }
 
     public async Task<(bool Success, int Pid, string? ErrorMessage)> StartProcessAsync(string? arguments = null) {
-        _lastProcessId = 0;
-        _lastExplorerWindowHandle = 0;
-        _lastStdout = string.Empty;
-        _lastStderr = string.Empty;
-        _lastExtractionPath = null;
-        _lastMountedIsoPath = null;
-
         try {
             _logger.LogInformation("Executing malware using AutoIt Explorer: {FilePath} with args: {Arguments}", droppedFilePath, arguments ?? "");
 
@@ -255,6 +255,11 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
         AutoItX.Send(fileName); // Type filename to select it
         await Task.Delay(WAIT_SHORT);
         
+        // Record mount intent before invoking Explorer; an exception after
+        // Enter must not lose ownership of an ISO that was already mounted.
+        if (Path.GetExtension(filePath).Equals(".iso", StringComparison.OrdinalIgnoreCase)) {
+            _lastMountedIsoPath = filePath;
+        }
         // Double-click to open the archive/ISO file (simulates human clicking to view contents)
         AutoItX.Send("{ENTER}");
         
@@ -346,21 +351,28 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
     }
 
     public async Task<(bool Success, string? ErrorMessage)> KillLastExecutionAsync() {
+        var errors = new List<string>();
         // attempt to kill the process
         if (_lastProcessId != 0) {
+            try {
             _logger.LogInformation("Attempting to kill process with PID using AutoIt: {Pid}", _lastProcessId);
 
             // Try to kill the process using AutoIt
             int result = AutoItX.ProcessClose(_lastProcessId.ToString());
-            if (result == 0) {
+            if (result == 0 && AutoItX.ProcessExists(_lastProcessId.ToString()) != 0) {
                 int errorCode = AutoItX.ErrorCode();
                 _logger.LogWarning("AutoIt failed to kill process {Pid}, Error code: {ErrorCode}", _lastProcessId, errorCode);
+                errors.Add($"Could not stop process {_lastProcessId}: {errorCode}");
             } 
             else {
                 _logger.LogInformation("Successfully killed process with PID using AutoIt: {Pid}", _lastProcessId);
             }
             // Wait a bit to ensure process is terminated
             await Task.Delay(500);
+            if (AutoItX.ProcessExists(_lastProcessId.ToString()) == 0) _lastProcessId = 0;
+            else errors.Add("Tracked process is still running");
+            }
+            catch (Exception ex) { errors.Add(ex.Message); }
         }
 
         // Close the Explorer window if it was used
@@ -409,7 +421,13 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
             }
             catch (Exception ex) {
                 _logger.LogWarning(ex, "Error closing Explorer window with handle: {WindowHandle}", _lastExplorerWindowHandle);
+                errors.Add(ex.Message);
             }
+            try {
+                if (AutoItX.WinExists(_lastExplorerWindowHandle) == 0) _lastExplorerWindowHandle = 0;
+                else errors.Add("Explorer window is still open");
+            }
+            catch (Exception ex) { errors.Add(ex.Message); }
         }
 
         // Clean up extracted directory if exists
@@ -421,23 +439,12 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
             }
             catch (Exception ex) {
                 _logger.LogError(ex, "Failed to delete extracted directory: {_lastExtractionPath}", _lastExtractionPath);
-            }
-        }
-
-        // Delete the dropped file
-        if (!string.IsNullOrEmpty(droppedFilePath) && File.Exists(droppedFilePath)) {
-            try {
-                _logger.LogInformation("Deleting dropped file: {FilePath}", droppedFilePath);
-                File.Delete(droppedFilePath);
-                _logger.LogInformation("Successfully deleted dropped file");
-            }
-            catch (Exception ex) {
-                _logger.LogError(ex, "Failed to delete dropped file: {FilePath}", droppedFilePath);
+                errors.Add(ex.Message);
             }
         }
 
         // Unmount ISO if exists
-        if (!string.IsNullOrEmpty(_lastMountedIsoPath) && File.Exists(_lastMountedIsoPath)) {
+        if (!string.IsNullOrEmpty(_lastMountedIsoPath)) {
             try {
                 _logger.LogInformation("Unmounting ISO file: {IsoPath}", _lastMountedIsoPath);
 
@@ -452,24 +459,35 @@ public class WindowsExecutionServiceAutoit : IExecutionService {
                 };
                 using var dismountProcess = System.Diagnostics.Process.Start(dismountInfo);
                 if (dismountProcess != null) {
-                    await dismountProcess.WaitForExitAsync();
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    try { await dismountProcess.WaitForExitAsync(deadline.Token); }
+                    catch (OperationCanceledException) {
+                        dismountProcess.Kill(entireProcessTree: true);
+                        await dismountProcess.WaitForExitAsync();
+                        throw new IOException("ISO dismount timed out; helper terminated");
+                    }
+                    if (dismountProcess.ExitCode != 0) throw new IOException("ISO dismount failed");
+                    _lastMountedIsoPath = null;
                     _logger.LogInformation("Successfully unmounted ISO file");
                 } else {
                     _logger.LogWarning("Failed to start ISO unmount command");
+                    errors.Add("Failed to start ISO dismount");
                 }
             }
             catch (Exception ex) {
                 _logger.LogError(ex, "Failed to unmount ISO file: {IsoPath}", _lastMountedIsoPath);
+                errors.Add(ex.Message);
             }
         }
 
-        lock (_processLock) {
-            _lastExtractionPath = null;
-            _lastMountedIsoPath = null;
-            _lastExplorerWindowHandle = 0;
+        // Mounted images must be released before trying to delete their file.
+        if (!string.IsNullOrEmpty(droppedFilePath) && _lastMountedIsoPath == null) {
+            var deleteError = await ExecutionCleanup.DeleteFileAsync(droppedFilePath);
+            if (deleteError == null) droppedFilePath = string.Empty;
+            else errors.Add(deleteError);
         }
-
-        return (true, "Process killed successfully using AutoIt Explorer");
+        if (_lastExtractionPath != null && !Directory.Exists(_lastExtractionPath)) _lastExtractionPath = null;
+        return (errors.Count == 0, errors.Count == 0 ? "Tracked AutoIt resources cleaned up" : string.Join("; ", errors));
 
     }
 

@@ -19,8 +19,10 @@ public sealed record FileWriteResult(FileWriteStatus Status, string? Message = n
 
 public interface ILockService {
     bool IsInUse { get; }
-    bool TryAcquireLock();
+    bool TryAcquireLock(string? ownerToken = null);
     void ReleaseLock();
+    bool IsOwnedBy(string ownerToken);
+    bool ReleaseOwnedLock(string ownerToken);
 }
 
 public interface IExecutionService {

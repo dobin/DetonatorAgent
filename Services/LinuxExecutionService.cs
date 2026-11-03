@@ -10,6 +10,7 @@ public class LinuxExecutionService : IExecutionService {
     private string _lastStdout = string.Empty;
     private string _lastStderr = string.Empty;
     private Process? _lastProcess = null;
+    private Task? _outputTask;
     private readonly object _processLock = new object();
     private string _executableFilePath = "";
 
@@ -22,6 +23,15 @@ public class LinuxExecutionService : IExecutionService {
     }
 
     public FileWriteResult WriteFile(string filePath, byte[] content, byte? xorKey = null) {
+        lock (_processLock) {
+            if (_lastProcess != null || _executableFilePath != "") {
+                return new FileWriteResult(FileWriteStatus.Failed, "Previous attempt must be cleaned up before writing");
+            }
+            _lastProcessId = 0;
+            _lastStdout = _lastStderr = string.Empty;
+            _outputTask = null;
+            _executableFilePath = filePath; // Track even a partial/failed write.
+        }
         try {
             _logger.LogInformation("Writing malware to: {FilePath}", filePath);
 
@@ -89,7 +99,7 @@ public class LinuxExecutionService : IExecutionService {
             _logger.LogInformation("Process started successfully with PID: {Pid}", pid);
 
             // Start background task to collect stdout/stderr
-            _ = Task.Run(async () => {
+            _outputTask = Task.Run(async () => {
                 try {
                     var stdoutTask = process.StandardOutput.ReadToEndAsync();
                     var stderrTask = process.StandardError.ReadToEndAsync();
@@ -102,7 +112,7 @@ public class LinuxExecutionService : IExecutionService {
 
                     lock (_processLock) {
                         // Only update if this is still the current process
-                        if (_lastProcessId == pid) {
+                        if (ReferenceEquals(_lastProcess, process)) {
                             _lastStdout = stdout;
                             _lastStderr = stderr;
                         }
@@ -116,7 +126,7 @@ public class LinuxExecutionService : IExecutionService {
 
                     lock (_processLock) {
                         // Only update if this is still the current process
-                        if (_lastProcessId == pid) {
+                        if (ReferenceEquals(_lastProcess, process)) {
                             _lastStderr = $"Error collecting output: {ex.Message}";
                         }
                     }
@@ -134,84 +144,22 @@ public class LinuxExecutionService : IExecutionService {
     }
 
     public async Task<(bool Success, string? ErrorMessage)> KillLastExecutionAsync() {
-        try {
-            Process? processToKill = null;
-            int pidToKill = 0;
-
+        var errors = new List<string>();
+        var (stopped, error) = await ExecutionCleanup.StopProcessAsync(_lastProcess, _outputTask);
+        if (!stopped) errors.Add(error ?? "Could not stop process");
+        else {
             lock (_processLock) {
-                if (_lastProcessId == 0) {
-                    _logger.LogWarning("No process to kill - no last execution found");
-                    return (false, "No process to kill - no last execution found");
-                }
-
-                pidToKill = _lastProcessId;
-                processToKill = _lastProcess;
-            }
-
-            _logger.LogInformation("Attempting to kill process with PID: {Pid}", pidToKill);
-
-            try {
-                // Try to kill using the stored process reference first
-                if (processToKill != null && !processToKill.HasExited) {
-                    processToKill.Kill();
-                    await processToKill.WaitForExitAsync();
-                    _logger.LogInformation("Successfully killed process with PID: {Pid} using process reference", pidToKill);
-                }
-                else {
-                    // Fallback to getting process by ID
-                    var process = Process.GetProcessById(pidToKill);
-                    process.Kill();
-                    await process.WaitForExitAsync();
-                    _logger.LogInformation("Successfully killed process with PID: {Pid} using process ID", pidToKill);
-                }
-
-                lock (_processLock) {
-                    _lastProcessId = 0; // Reset after successful kill
-                    _lastProcess?.Dispose();
-                    _lastProcess = null;
-                }
-
-                return (true, null);
-            }
-            catch (ArgumentException) {
-                _logger.LogWarning("Process with PID {Pid} not found - may have already exited", pidToKill);
-
-                lock (_processLock) {
-                    _lastProcessId = 0; // Reset since process doesn't exist
-                    _lastProcess?.Dispose();
-                    _lastProcess = null;
-                }
-
-                return (true, null); // Consider this a success since the process is gone
-            }
-            catch (InvalidOperationException) {
-                _logger.LogWarning("Process with PID {Pid} has already exited", pidToKill);
-
-                lock (_processLock) {
-                    _lastProcessId = 0; // Reset since process has exited
-                    _lastProcess?.Dispose();
-                    _lastProcess = null;
-                }
-
-                return (true, null); // Consider this a success since the process is gone
+                _lastProcess = null;
+                _lastProcessId = 0;
+                _outputTask = null;
             }
         }
-        catch (Exception ex) {
-            _logger.LogError(ex, "Error killing process with PID: {Pid}", _lastProcessId);
-            return (false, ex.Message);
+        if (!string.IsNullOrEmpty(_executableFilePath)) {
+            var deleteError = await ExecutionCleanup.DeleteFileAsync(_executableFilePath);
+            if (deleteError == null) _executableFilePath = string.Empty;
+            else errors.Add(deleteError);
         }
-        finally {
-            // Minimal cleanup: delete the dropped file if it still exists.
-            if (!string.IsNullOrEmpty(_executableFilePath) && File.Exists(_executableFilePath)) {
-                try {
-                    File.Delete(_executableFilePath);
-                    _logger.LogInformation("Deleted dropped file: {FilePath}", _executableFilePath);
-                }
-                catch (Exception ex) {
-                    _logger.LogWarning(ex, "Failed to delete dropped file: {FilePath}", _executableFilePath);
-                }
-            }
-        }
+        return (errors.Count == 0, errors.Count == 0 ? "Cleanup done" : string.Join("; ", errors));
     }
 
     public async Task<(int Pid, string Stdout, string Stderr)> GetExecutionLogsAsync() {
