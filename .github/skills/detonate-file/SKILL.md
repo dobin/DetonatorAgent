@@ -40,6 +40,7 @@ return a structured JSON verdict.
    - `--droppath` — directory to write the file (default `C:\Users\Public\Downloads\`).
    - `--executableargs` — arguments passed to the executable.
    - `--executablename` — specific file to run from an archive (default: alphabetically first).
+   - `--randomizename` / `--no-randomizename` — prepend 4 random alphanumeric characters (e.g. `aBc4_`) to the dropped file name before execution. **Enabled by default**; use `--no-randomizename` to keep the original name.
    - `--server` — base URL of the DetonatorAgent API (default `http://localhost:8080`).
 
 3. Parse the single JSON object printed on stdout (see schema below).
@@ -54,6 +55,7 @@ suppressed; warnings go to stderr and are also included in `warnings`.
 {
   "file": "C:\\path\\to\\sample.exe",
   "dropPath": "C:\\Users\\Public\\Downloads\\",
+  "droppedFileName": "sample.exe",
   "executionMode": "autoit",
   "runtime": 10,
   "server": "http://localhost:8080",
@@ -77,6 +79,7 @@ suppressed; warnings go to stderr and are also included in `warnings`.
 | Field | Meaning |
 |-------|---------|
 | `status` | `ok` (executed), `virus` (detected), or `error`. `null` if the run never reached execution. |
+| `droppedFileName` | Actual file name written on the target (prefixed with 4 random chars by default; use `--no-randomizename` to keep the original). |
 | `pid` | Process ID when execution started. |
 | `detectionStage` | `write` (detected before launch), `launch` (detected during a failed/unconfirmed launch), or `null`. |
 | `executionStarted` | `true` when process creation is confirmed, `false` when known not to have started, `null` when unknown. |

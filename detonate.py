@@ -30,8 +30,15 @@ def parse_arguments():
     parser.add_argument("--runtime", type=int, default=10, help="Duration in seconds to wait before killing the process")
     parser.add_argument("--server", default="http://localhost:8080", help="Base URL of the DetonatorAgent API")
     parser.add_argument("--json", action="store_true", help="Emit a single machine-readable JSON result on stdout instead of human-readable output")
+    parser.add_argument("--randomizename", action=argparse.BooleanOptionalAction, default=True, help="Prepend 4 random characters to the dropped file name before execution (use --no-randomizename to disable)")
     
     return parser.parse_args()
+
+
+def randomize_filename(file_name):
+    """Prepend 4 random alphanumeric characters (e.g. 'aBc4_') to the file name."""
+    prefix = "".join(random.choices("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", k=4))
+    return f"{prefix}_{file_name}"
 
 
 class Reporter:
@@ -137,6 +144,7 @@ def main():
     result = {
         "file": args.file,
         "dropPath": args.droppath,
+        "droppedFileName": None,
         "executionMode": args.executionmode,
         "runtime": args.runtime,
         "server": base_url,
@@ -190,6 +198,10 @@ def main():
 
         # Prepare multipart/form-data payload
         file_name = os.path.basename(args.file)
+        if args.randomizename:
+            file_name = randomize_filename(file_name)
+            reporter.log(f"Using randomized file name: {file_name}")
+        result["droppedFileName"] = file_name
 
         # requests requires a payload dictionary for data fields and files tuple for file streams
         payload = {
