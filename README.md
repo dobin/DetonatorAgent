@@ -41,6 +41,25 @@ title                      severity category
 HackTool:Win32/Mimikatz!pz High     Tool    
 ```
 
+For machine-readable output (e.g. from scripts or AI agents), pass `--json` to
+`detonate.py`. It prints a single JSON object on stdout and suppresses the
+human-readable progress:
+
+```
+> python detonate.py --file mimikatz.exe --executionmode exec --json
+{
+  "file": "mimikatz.exe",
+  "status": "virus",
+  "detectionStage": "write",
+  "executionStarted": false,
+  "alerts": [ { "title": "HackTool:Win32/Mimikatz!pz", "severity": "High", "category": "Tool" } ],
+  "detected": true
+}
+```
+
+A ready-to-use AI skill that wraps this workflow lives in
+[`.github/skills/detonate-file/`](.github/skills/detonate-file/SKILL.md).
+
 ## Functionality
 
 DetonatorAgent only does: 

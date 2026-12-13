@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import platform
 import random
@@ -28,95 +29,168 @@ def parse_arguments():
     parser.add_argument("--executionmode", default=_DEFAULT_EXECUTIONMODE, choices=["exec", "autoit", "clickfix"], help="Execution service type (Linux servers only support 'exec')")
     parser.add_argument("--runtime", type=int, default=10, help="Duration in seconds to wait before killing the process")
     parser.add_argument("--server", default="http://localhost:8080", help="Base URL of the DetonatorAgent API")
+    parser.add_argument("--json", action="store_true", help="Emit a single machine-readable JSON result on stdout instead of human-readable output")
     
     return parser.parse_args()
 
 
-def get_edr_alerts(base_url, sleep_time=1, count=1):
-    print(f"Poll for alerts every second for {count} seconds...\n")
-    
-    seen_alerts = {}
-    header_displayed = False
-    
+class Reporter:
+    """Collects structured results and renders human-readable or JSON output.
+
+    In JSON mode all human-readable progress goes to stderr (or is suppressed)
+    so that stdout contains exactly one machine-readable JSON object.
+    """
+
+    def __init__(self, json_mode=False):
+        self.json_mode = json_mode
+        self.alerts = []
+        self.warnings = []
+        self.detected = False
+        self.monitoring_enabled = None
+        self._seen_alert_ids = set()
+        self._header_displayed = False
+
+    def log(self, message="", color=None):
+        """Human-readable progress output (suppressed in JSON mode)."""
+        if self.json_mode:
+            return
+        print((color or "") + message)
+
+    def warn(self, message):
+        """Non-fatal warning; kept in the JSON result and shown to humans."""
+        self.warnings.append(message)
+        if self.json_mode:
+            print(message, file=sys.stderr)
+        else:
+            print(Fore.YELLOW + message)
+
+    def add_alerts(self, alerts):
+        """Deduplicate alerts and return only the newly seen ones."""
+        new_alerts = []
+        for alert in alerts:
+            alert_id = alert.get("alertId")
+            if alert_id is not None:
+                if alert_id in self._seen_alert_ids:
+                    continue
+                self._seen_alert_ids.add(alert_id)
+            self.alerts.append(alert)
+            new_alerts.append(alert)
+        return new_alerts
+
+    def print_alert_table(self, alerts):
+        if self.json_mode or not alerts:
+            return
+        if not self._header_displayed:
+            print(f"{'title':<30} {'severity':<8} {'category':<8}")
+            print(f"{'-----':<30} {'--------':<8} {'--------':<8}")
+            self._header_displayed = True
+        for alert in alerts:
+            title = alert.get("title", "").ljust(30)
+            severity = alert.get("severity", "").ljust(8)
+            category = alert.get("category", "").ljust(8)
+            print(f"{title} {severity} {category}")
+
+
+def get_edr_alerts(base_url, reporter, sleep_time=1, count=1):
+    reporter.log(f"Poll for alerts every second for {count} seconds...\n")
+
     for iteration in range(count):
         try:
             response = requests.get(f"{base_url}/api/logs/edr", timeout=5)
             if response.status_code == 200:
                 edr_response = response.json()
-                alerts = edr_response.get("alerts", [])
-                
-                if alerts:
-                    for alert in alerts:
-                        alert_id = alert.get("alertId")
-                        if alert_id and alert_id not in seen_alerts:
-                            seen_alerts[alert_id] = True
-                            
-                            # Display header only once
-                            if not header_displayed:
-                                print(f"{'title':<30} {'severity':<8} {'category':<8}")
-                                print(f"{'-----':<30} {'--------':<8} {'--------':<8}")
-                                header_displayed = True
-                            
-                            title = alert.get("title", "").ljust(30)
-                            severity = alert.get("severity", "").ljust(8)
-                            category = alert.get("category", "").ljust(8)
-                            print(f"{title} {severity} {category}")
+                if edr_response.get("detected") is not None:
+                    reporter.detected = bool(edr_response.get("detected"))
+                if edr_response.get("monitoringEnabled") is not None:
+                    reporter.monitoring_enabled = edr_response.get("monitoringEnabled")
+                new_alerts = reporter.add_alerts(edr_response.get("alerts", []))
+                reporter.print_alert_table(new_alerts)
             else:
-                print(Fore.YELLOW + f"  Warning: Failed to retrieve EDR logs (Status: {response.status_code})")
+                reporter.warn(f"  Warning: Failed to retrieve EDR logs (Status: {response.status_code})")
         except Exception as e:
-            print(Fore.YELLOW + "  Warning: Failed to parse EDR logs")
+            reporter.warn("  Warning: Failed to parse EDR logs")
             # If we got raw text but it wasn't JSON
             try:
-                print(Fore.LIGHTBLACK_EX + f"  Response: {response.text}")
+                reporter.warn(f"  Response: {response.text}")
             except NameError:
-                print(Fore.LIGHTBLACK_EX + f"  Response Error: {e}")
-                
+                reporter.warn(f"  Response Error: {e}")
+
         # Sleep between iterations (but not after the last one)
         if sleep_time > 0 and iteration < (count - 1):
             time.sleep(sleep_time)
 
 
+def emit_result(result, exit_code=0):
+    """Print the final result. In JSON mode this is the only stdout output."""
+    print(json.dumps(result, indent=2))
+    sys.exit(exit_code)
+
+
 def main():
     args = parse_arguments()
-    
+    reporter = Reporter(json_mode=args.json)
+
     # Normalize server URL by removing trailing slashes
     base_url = args.server.rstrip('/')
-    
+
+    # Result object returned to the caller (human or machine)
+    result = {
+        "file": args.file,
+        "dropPath": args.droppath,
+        "executionMode": args.executionmode,
+        "runtime": args.runtime,
+        "server": base_url,
+        "status": None,          # "ok", "virus", "error"
+        "pid": None,
+        "detectionStage": None,  # "write", "launch", or null
+        "executionStarted": None,
+        "detectionEvidence": None,
+        "nativeErrorCode": None,
+        "message": None,
+        "alerts": [],
+        "detected": False,
+        "monitoringEnabled": None,
+        "warnings": [],
+        "error": None,
+    }
+
     # Validate input file exists
     if not os.path.exists(args.file):
-        print(Fore.RED + f"Error: File not found: {args.file}")
-        sys.exit(1)
-        
+        result["status"] = "error"
+        result["error"] = f"File not found: {args.file}"
+        reporter.log(Fore.RED + f"Error: {result['error']}")
+        emit_result(result, exit_code=1)
+
     # Acquire Lock
     try:
         lock_response = requests.post(f"{base_url}/api/lock/acquire", timeout=5)
         lock_response.raise_for_status()
     except Exception:
-        print(Fore.RED + f"Error: Cant reach {base_url}")
-        sys.exit(1)
-        
+        result["status"] = "error"
+        result["error"] = f"Cant reach {base_url}"
+        reporter.log(Fore.RED + f"Error: {result['error']}")
+        emit_result(result, exit_code=1)
+
     temp_file_path = None
     status = ""
     attempt_may_own_resources = False
-    
+
     try:
         # Encrypt file via basic XOR
         xor_key = random.randint(1, 255)
         with open(args.file, "rb") as f:
             file_bytes = f.read()
-            
+
         encrypted_bytes = bytes([b ^ xor_key for b in file_bytes])
-        
+
         # Write encrypted file to temporary location
         with tempfile.NamedTemporaryFile(delete=False) as temp_file:
             temp_file.write(encrypted_bytes)
             temp_file_path = temp_file.name
-            
-        #print(Fore.LIGHTBLACK_EX + f"Encrypted file created: {temp_file_path}")
-        
+
         # Prepare multipart/form-data payload
         file_name = os.path.basename(args.file)
-        
+
         # requests requires a payload dictionary for data fields and files tuple for file streams
         payload = {
             "drop_path": args.droppath,
@@ -128,73 +202,86 @@ def main():
             payload["executable_name"] = args.executablename
         if args.executionmode:
             payload["execution_mode"] = args.executionmode
-            
-        print("Executing file on DetonatorAgent...")
-        
+
+        reporter.log("Executing file on DetonatorAgent...")
+
         with open(temp_file_path, "rb") as tf:
             files = {"file": (file_name, tf)}
             attempt_may_own_resources = True
             exec_response = requests.post(f"{base_url}/api/execute/exec", data=payload, files=files, timeout=(3, 180))
-            
+
         if exec_response.status_code != 200:
-            print(Fore.RED + f"Error: Failed to execute file (HTTP status code: {exec_response.status_code})")
+            result["status"] = "error"
+            result["error"] = f"Failed to execute file (HTTP status code: {exec_response.status_code})"
+            reporter.log(Fore.RED + f"Error: {result['error']}")
             try:
                 error_detail = exec_response.json()
                 if isinstance(error_detail, dict) and error_detail.get("attemptAccepted") is False:
                     attempt_may_own_resources = False
-                print(Fore.RED + f"Server error: {error_detail}")
+                result["message"] = error_detail.get("message") if isinstance(error_detail, dict) else None
+                reporter.log(Fore.RED + f"Server error: {error_detail}")
             except Exception:
                 if exec_response.text:
-                    print(Fore.RED + f"Server error: {exec_response.text}")
-            sys.exit(1)
-            
+                    result["message"] = exec_response.text
+                    reporter.log(Fore.RED + f"Server error: {exec_response.text}")
+            emit_result(result, exit_code=1)
+
         # Parse and check the execution response
+        response_obj = {}
         try:
             response_obj = exec_response.json()
             status = response_obj.get("status", "")  # "virus", "ok", "error"
         except Exception:
-            print(Fore.RED + "Warning: Failed to parse execution response")
-            print(Fore.LIGHTBLACK_EX + f"Response: {exec_response.text}")
-            
+            reporter.warn("Warning: Failed to parse execution response")
+            reporter.warn(f"Response: {exec_response.text}")
+
+        # Populate structured result from the execution response
+        result["status"] = status or None
+        result["pid"] = response_obj.get("pid")
+        result["detectionStage"] = response_obj.get("detectionStage")
+        result["executionStarted"] = response_obj.get("executionStarted")
+        result["detectionEvidence"] = response_obj.get("detectionEvidence")
+        result["nativeErrorCode"] = response_obj.get("nativeErrorCode")
+        result["message"] = response_obj.get("message")
+
         match status:
             case "virus":
                 stage = response_obj.get("detectionStage")
                 if stage == "write" and response_obj.get("executionStarted") is False:
-                    print(Fore.YELLOW + "File detected as malicious before launch (not executed)")
+                    reporter.log(Fore.YELLOW + "File detected as malicious before launch (not executed)")
                 elif stage == "launch":
-                    print(Fore.YELLOW + "AV detection during failed/unconfirmed launch")
+                    reporter.log(Fore.YELLOW + "AV detection during failed/unconfirmed launch")
                 else:
-                    print(Fore.YELLOW + "File detected as malicious (write/launch stage unknown)")
+                    reporter.log(Fore.YELLOW + "File detected as malicious (write/launch stage unknown)")
             case "ok":
-                print(Fore.GREEN + "File executed successfully")
+                reporter.log(Fore.GREEN + "File executed successfully")
             case "error":
-                print(Fore.RED + "Error during execution")
+                reporter.log(Fore.RED + "Error during execution")
             case _:
-                print(Fore.RED + f"Unexpected status: {status}")
-        
+                reporter.log(Fore.RED + f"Unexpected status: {status}")
+
         # Cleanup temporary encrypted file
         if temp_file_path and os.path.exists(temp_file_path):
             os.remove(temp_file_path)
-            
+
         # Wait & Poll (if execution was successful)
         if status == "ok":
-            print(f"Execution running, waiting {args.runtime} seconds...")
-            get_edr_alerts(base_url=base_url, sleep_time=1, count=args.runtime)
-            print("Polling/Runtime finished")
-            
+            reporter.log(f"Execution running, waiting {args.runtime} seconds...")
+            get_edr_alerts(base_url=base_url, reporter=reporter, sleep_time=1, count=args.runtime)
+            reporter.log("Polling/Runtime finished")
+
         # If it's detected on file write, poll for 3 seconds to allow EDR to process
         if status == "virus":
-            get_edr_alerts(base_url=base_url, sleep_time=1, count=3)
-            
+            get_edr_alerts(base_url=base_url, reporter=reporter, sleep_time=1, count=3)
+
         # Kill process if it ran
         if status == "ok":
-            #print("Killing process...")
             try:
                 kill_response = requests.post(f"{base_url}/api/execute/kill", timeout=5)
                 if kill_response.status_code != 200:
-                    print(Fore.YELLOW + f"Warning: Failed to kill process (HTTP status code: {kill_response.status_code})")
+                    reporter.warn(f"Warning: Failed to kill process (HTTP status code: {kill_response.status_code})")
             except Exception:
-                print(Fore.YELLOW + "Warning: Failed to kill process")
+                reporter.warn("Warning: Failed to kill process")
 
     finally:
         # Cleanup belongs to the attempted request, not just status="ok".
@@ -204,9 +291,9 @@ def main():
                 raise RuntimeError("No accepted attempt; skipping cleanup of previous run")
             cleanup = requests.post(f"{base_url}/api/execute/kill", params={"stop_collection": False}, timeout=(3, 30))
             if cleanup.status_code != 200 or cleanup.json().get("status") != "ok":
-                print(Fore.YELLOW + "Warning: attempt cleanup did not complete")
+                reporter.warn("Warning: attempt cleanup did not complete")
         except Exception as exc:
-            print(Fore.YELLOW + f"Warning: attempt cleanup failed: {exc}")
+            reporter.warn(f"Warning: attempt cleanup failed: {exc}")
         # Also close collection after AV write blocks and launch errors, where
         # no successful process exists for the legacy kill endpoint.
         try:
@@ -214,18 +301,28 @@ def main():
                 raise RuntimeError("No accepted attempt; skipping previous collection")
             final_response = requests.post(f"{base_url}/api/logs/edr/stop", timeout=30)
             if final_response.status_code != 200 or final_response.json().get("success") is not True:
-                print(Fore.YELLOW + "Warning: EDR observation could not be finalized successfully")
+                reporter.warn("Warning: EDR observation could not be finalized successfully")
             else:
-                get_edr_alerts(base_url=base_url, sleep_time=0, count=1)
+                get_edr_alerts(base_url=base_url, reporter=reporter, sleep_time=0, count=1)
         except Exception as exc:
-            print(Fore.YELLOW + f"Warning: EDR finalization failed: {exc}")
+            reporter.warn(f"Warning: EDR finalization failed: {exc}")
         # Release Lock (always execute)
         try:
             unlock_response = requests.post(f"{base_url}/api/lock/release", timeout=5)
             if unlock_response.status_code != 200:
-                print(Fore.YELLOW + f"Warning: Failed to release lock (HTTP status code: {unlock_response.status_code})")
+                reporter.warn(f"Warning: Failed to release lock (HTTP status code: {unlock_response.status_code})")
         except Exception:
-            print(Fore.YELLOW + "Warning: Failed to release lock")
+            reporter.warn("Warning: Failed to release lock")
+
+    # Finalize structured result
+    result["alerts"] = reporter.alerts
+    result["detected"] = reporter.detected
+    result["monitoringEnabled"] = reporter.monitoring_enabled
+    result["warnings"] = reporter.warnings
+
+    # Exit code: 0 for a clean run (executed or detected), 1 for errors
+    exit_code = 1 if result["status"] in (None, "error") else 0
+    emit_result(result, exit_code=exit_code)
 
 
 if __name__ == "__main__":
