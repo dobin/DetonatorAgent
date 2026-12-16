@@ -37,7 +37,7 @@ return a structured JSON verdict.
    Common options:
    - `--executionmode` — `exec`, `autoit`, or `clickfix` (default `autoit` on Windows, `exec` on Linux).
    - `--runtime` — seconds to let the process run before killing it (default `10`).
-   - `--droppath` — directory to write the file (default `C:\Users\Public\Downloads\`).
+   - `--droppath` — directory to write the file (default: empty, so the server uses its own default).
    - `--executableargs` — arguments passed to the executable.
    - `--executablename` — specific file to run from an archive (default: alphabetically first).
    - `--randomizename` / `--no-randomizename` — prepend 4 random alphanumeric characters (e.g. `aBc4_`) to the dropped file name before execution. **Enabled by default**; use `--no-randomizename` to keep the original name.
@@ -54,7 +54,7 @@ suppressed; warnings go to stderr and are also included in `warnings`.
 ```json
 {
   "file": "C:\\path\\to\\sample.exe",
-  "dropPath": "C:\\Users\\Public\\Downloads\\",
+  "dropPath": "",
   "droppedFileName": "sample.exe",
   "executionMode": "autoit",
   "runtime": 10,

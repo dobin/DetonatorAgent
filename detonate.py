@@ -13,7 +13,6 @@ from colorama import init, Fore
 init(autoreset=True)
 
 _IS_WINDOWS = platform.system() == "Windows"
-_DEFAULT_DROPPATH = r"C:\Users\Public\Downloads\\" if _IS_WINDOWS else "/tmp/"
 _DEFAULT_EXECUTIONMODE = "autoit" if _IS_WINDOWS else "exec"
 
 def parse_arguments():
@@ -23,7 +22,7 @@ def parse_arguments():
     )
     
     parser.add_argument("--file", required=True, help="Path to the file to execute")
-    parser.add_argument("--droppath", default=_DEFAULT_DROPPATH, help="Target directory to write the file")
+    parser.add_argument("--droppath", default="", help="Target directory to write the file (default: server-side default)")
     parser.add_argument("--executableargs", default="", help="Arguments to pass to the executable")
     parser.add_argument("--executablename", default="", help="Specific file to execute from an archive")
     parser.add_argument("--executionmode", default=_DEFAULT_EXECUTIONMODE, choices=["exec", "autoit", "clickfix"], help="Execution service type (Linux servers only support 'exec')")
@@ -205,9 +204,10 @@ def main():
 
         # requests requires a payload dictionary for data fields and files tuple for file streams
         payload = {
-            "drop_path": args.droppath,
             "xor_key": str(xor_key)
         }
+        if args.droppath:
+            payload["drop_path"] = args.droppath
         if args.executableargs:
             payload["executable_args"] = args.executableargs
         if args.executablename:

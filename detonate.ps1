@@ -3,7 +3,7 @@
 # 
 # Parameters:
 #   -File: Path to the file to execute (required)
-#   -DropPath: Target directory to write the file (optional, default: C:\Users\Public\Downloads\)
+#   -DropPath: Target directory to write the file (optional, default: server-side default)
 #   -ExecutableArgs: Arguments to pass to the executable (optional)
 #   -ExecutableName: Specific file to execute from an archive (optional, for ZIP/ISO files)
 #   -ExecutionMode: Execution service to use: "exec", "autoit"
@@ -14,8 +14,8 @@ param(
     [Parameter(Mandatory=$true, HelpMessage="Path to the file to execute")]
     [string]$File,
     
-    [Parameter(Mandatory=$false, HelpMessage="Target directory to write the file")]
-    [string]$DropPath = "C:\Users\Public\Downloads\",
+    [Parameter(Mandatory=$false, HelpMessage="Target directory to write the file (default: server-side default)")]
+    [string]$DropPath = "",
     
     [Parameter(Mandatory=$false, HelpMessage="Arguments to pass to the executable")]
     [string]$ExecutableArgs = "",
@@ -145,9 +145,13 @@ try {
         "-X", "POST",
         "$Server/api/execute/exec",
         "-F", "file=@$tempFile;filename=$fileName",
-        "-F", "drop_path=$DropPath",
         "-F", "xor_key=$xorKey"
     )
+    # Add optional drop_path parameter
+    if ($DropPath) {
+        $curlArgs += "-F"
+        $curlArgs += "drop_path=$DropPath"
+    }
     # Add optional executable_args parameter
     if ($ExecutableArgs) {
         $curlArgs += "-F"
