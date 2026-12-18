@@ -161,10 +161,22 @@ def main():
         "error": None,
     }
 
-    # Validate input file exists
+    # Validate input file exists and is readable before touching the server
     if not os.path.exists(args.file):
         result["status"] = "error"
         result["error"] = f"File not found: {args.file}"
+        reporter.log(Fore.RED + f"Error: {result['error']}")
+        emit_result(result, exit_code=1)
+
+    if not os.path.isfile(args.file):
+        result["status"] = "error"
+        result["error"] = f"Not a regular file: {args.file}"
+        reporter.log(Fore.RED + f"Error: {result['error']}")
+        emit_result(result, exit_code=1)
+
+    if not os.access(args.file, os.R_OK):
+        result["status"] = "error"
+        result["error"] = f"Permission denied: cannot read {args.file}"
         reporter.log(Fore.RED + f"Error: {result['error']}")
         emit_result(result, exit_code=1)
 
@@ -185,8 +197,19 @@ def main():
     try:
         # Encrypt file via basic XOR
         xor_key = random.randint(1, 255)
-        with open(args.file, "rb") as f:
-            file_bytes = f.read()
+        try:
+            with open(args.file, "rb") as f:
+                file_bytes = f.read()
+        except PermissionError:
+            result["status"] = "error"
+            result["error"] = f"Permission denied: cannot read {args.file}"
+            reporter.log(Fore.RED + f"Error: {result['error']}")
+            emit_result(result, exit_code=1)
+        except OSError as exc:
+            result["status"] = "error"
+            result["error"] = f"Cannot read {args.file}: {exc}"
+            reporter.log(Fore.RED + f"Error: {result['error']}")
+            emit_result(result, exit_code=1)
 
         encrypted_bytes = bytes([b ^ xor_key for b in file_bytes])
 
